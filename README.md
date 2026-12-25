@@ -3,6 +3,8 @@
 Use your Android phone as a microphone, a speaker or both for your Windows PC, over Wi-Fi or a USB cable.
 No ads, no account, no internet connection needed.
 
+**[Download the latest version](https://github.com/Unitron07/OpenMic/releases/latest)**: `OpenMic.exe` for the PC and `OpenMic.apk` for the phone.
+
 ![OpenMic on Windows](docs/pc.png)
 
 ## What it does
@@ -26,11 +28,12 @@ No ads, no account, no internet connection needed.
 
 1. Install [VB-CABLE](https://vb-audio.com/Cable/). Extract the download, right-click `VBCABLE_Setup_x64.exe`,
    choose *Run as administrator*, then restart the PC.
-2. Start `OpenMic.exe`. If Windows Firewall asks, allow it on **private networks**.
+2. Download [OpenMic.exe](https://github.com/Unitron07/OpenMic/releases/latest) and start it. Windows may warn about an
+   unknown publisher, because it is not signed with a paid certificate. If Windows Firewall asks, allow it on **private networks**.
 
 **On the phone (Android 10 or newer)**
 
-3. Install `OpenMic.apk`. Android asks you to allow installs from the app you opened it with.
+3. Download and install [OpenMic.apk](https://github.com/Unitron07/OpenMic/releases/latest). Android asks you to allow installs from the app you opened it with.
 4. Open OpenMic and tap your PC. If it is not listed, tap *Add a PC by address* and type the
    address shown in the PC window. The phone remembers it; hold a remembered PC to remove it.
 5. Click **Allow** on the PC. This is only needed the first time.
@@ -111,7 +114,7 @@ and reset the voice settings.
 
 On a development PC, sound took about 77 ms from reaching the PC to coming out of `CABLE Output`, on a steady
 simulated network. Around 55 to 60 ms of that is inside VB-CABLE and Windows. The phone's microphone and the
-Wi-Fi come on top and have not been measured. Use 5 GHz Wi-Fi or USB for the shortest delay.
+Wi-Fi come on top. Use 5 GHz Wi-Fi or USB for the shortest delay.
 
 ## If something is wrong
 
@@ -147,12 +150,13 @@ Run these in PowerShell. Results go to `dist`.
 .\android\build.ps1
 ```
 
-The PC app uses the C# compiler that comes with Windows, so there is nothing to install.
+The PC app uses the C# compiler that comes with Windows, so there is nothing to install. The first build downloads DeepFilterNet.
 The Android app needs a JDK (17 or newer) and an Android SDK with platform 36 and build-tools 36.0.0.
-Neither app uses any third-party library. More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+DeepFilterNet, in the PC app, is the only third-party software either app uses. More in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## License
 
 [MIT](LICENSE). VB-CABLE is separate donationware by VB-Audio. It is not included here because its
-licence does not allow bundling without an agreement. DeepFilterNet is included under the MIT License, see
-[THIRD_PARTY.md](THIRD_PARTY.md).
+license does not allow bundling without an agreement. DeepFilterNet is included under the MIT License, see
+[THIRD_PARTY.md](THIRD_PARTY.md). The licenses of everything inside it are in
+[THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

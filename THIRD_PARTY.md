@@ -3,6 +3,7 @@
 ## DeepFilterNet 0.5.6
 
 https://github.com/Rikorose/DeepFilterNet, including its model weights. Used under the MIT License.
+It contains other open-source libraries; their licenses are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
 
 ```
 The MIT License (MIT)

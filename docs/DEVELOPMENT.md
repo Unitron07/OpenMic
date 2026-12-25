@@ -40,7 +40,7 @@ Phones cancel the echo of their own speaker reliably only during calls. So with 
 *Cancel echo* in the app turns both off, also while connected.
 
 Encrypting adds nothing noticeable to the delay. Sealing or opening a packet took about 0.5 µs on the development PC and 4 µs in the
-Android emulator on the same PC. A real phone has not been measured.
+Android emulator on the same PC.
 
 ## PC
 
