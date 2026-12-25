@@ -52,6 +52,7 @@ public final class MainActivity extends Activity {
     private LinearLayout pickView, liveView, pcList;
     private TextView searching, liveTitle, liveDetail;
     private LevelRing ring;
+    private Switch echo;
 
     private String wantedName, wantedAddress;
 
@@ -106,12 +107,18 @@ public final class MainActivity extends Activity {
         liveView.addView(stop, spaced(32));
         root.addView(liveView);
 
+        echo = option("Cancel echo", "echo", true);
+        echo.setOnCheckedChangeListener((v, on) -> {
+            MicService.preferences(this).edit().putBoolean("echo", on).apply();
+            MicService.cancelEcho = on;
+        });
+        root.addView(echo, spaced(8));
         Switch awake = option("Keep screen on", "awake", false);
         awake.setOnCheckedChangeListener((v, on) -> {
             MicService.preferences(this).edit().putBoolean("awake", on).apply();
             if (on) askForBattery();
         });
-        root.addView(awake, spaced(8));
+        root.addView(awake, spaced(0));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -164,6 +171,7 @@ public final class MainActivity extends Activity {
         }
         pickView.setVisibility(live ? View.GONE : View.VISIBLE);
         liveView.setVisibility(live ? View.VISIBLE : View.GONE);
+        echo.setVisibility(live && MicService.echoPossible ? View.VISIBLE : View.GONE);
         if (live != wasLive) {
             wasLive = live;
             if (!live) showPcs(); // a new PC may have been remembered

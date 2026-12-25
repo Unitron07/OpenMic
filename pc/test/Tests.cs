@@ -35,6 +35,7 @@ namespace OpenMic
             Protocol();
             UsbProtocol();
             SoundToPhone();
+            MuteBothWays();
             Copies();
             Voice();
             Noise();
@@ -275,6 +276,47 @@ namespace OpenMic
         }
 
         // ---- PC sound ----------------------------------------------------
+
+        static byte[] MutePacket(byte[] session, uint revision, bool muted)
+        {
+            return Packet(9, session, BigEndian(revision), new byte[] { (byte)(muted ? 1 : 0) });
+        }
+
+        static void MuteBothWays()
+        {
+            const int port = 48996;
+            Dictionary<string, string> trusted = new Dictionary<string, string>();
+            trusted[new string('0', 32)] = "Phone";
+            using (Receiver r = new Receiver(port, trusted))
+            using (UdpClient a = Phone(port))
+            {
+                byte[] hello = Packet(3, new byte[16], Encoding.UTF8.GetBytes("Phone")), session = new byte[8];
+                Array.Copy(Ask(a, hello), 7, session, 0, 8);
+                a.Client.ReceiveTimeout = 300;
+                r.Muted = true;
+                Thread.Sleep(50);
+                Check(a.Available == 0, "mute: not sent to a phone app that does not know it");
+                byte[] answer = Ask(a, MutePacket(session, 0, false));
+                Check(answer.Length == 19 && answer[5] == 9 && answer[17] == 1 && answer[18] == 1 && r.Muted, "mute: a phone that is behind is told");
+                byte[] p = MutePacket(session, 2, false);
+                a.Send(p, p.Length);
+                Thread.Sleep(50);
+                Check(!r.Muted && a.Available == 0, "mute: the phone can unmute");
+                p = MutePacket(new byte[8], 9, true);
+                a.Send(p, p.Length);
+                Thread.Sleep(50);
+                Check(!r.Muted, "mute: other sessions are ignored");
+                r.Muted = true;
+                IPEndPoint any = new IPEndPoint(IPAddress.Any, 0);
+                answer = a.Receive(ref any);
+                Check(answer[5] == 9 && answer[17] == 3 && answer[18] == 1, "mute: a change on the PC is sent at once");
+                Check(Ask(a, MutePacket(session, 3, false))[18] == 1 && r.Muted, "mute: the PC wins a tie");
+                a.Send(Packet(6, session), 14);
+                Thread.Sleep(50);
+                Array.Copy(Ask(a, hello), 7, session, 0, 8);
+                Check(Ask(a, MutePacket(session, 0, false))[18] == 1 && r.Muted, "mute: stays muted for the next connection");
+            }
+        }
 
         static void SoundToPhone()
         {

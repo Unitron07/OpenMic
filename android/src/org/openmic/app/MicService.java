@@ -26,6 +26,7 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
+import java.util.Arrays;
 
 /** Streams the microphone to one PC and plays that PC's sound, also while the screen is off. */
 public final class MicService extends Service {
@@ -43,6 +44,10 @@ public final class MicService extends Service {
     /** False when the phone is only used as a speaker. */
     static volatile boolean useMic = true;
     static volatile boolean playing;
+    /** Can be changed at any time. */
+    static volatile boolean cancelEcho = true;
+    /** True while the microphone could hear the PC's sound from the loudspeaker. */
+    static volatile boolean echoPossible;
     /** Round trip to the PC in milliseconds, or a negative number while unknown. */
     static volatile float ping = -1;
 
@@ -70,6 +75,7 @@ public final class MicService extends Service {
         overUsb = Link.USB.equals(intent.getStringExtra(EXTRA_ADDRESS));
         ping = -1;
         useMic = preferences(this).getBoolean("mic", true);
+        cancelEcho = preferences(this).getBoolean("echo", true);
         state = State.CONNECTING;
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
                 | (useMic ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0));
@@ -85,7 +91,7 @@ public final class MicService extends Service {
         if (fastWifiLock != null) fastWifiLock.release();
         state = State.IDLE;
         peak = 0;
-        playing = false;
+        playing = echoPossible = false;
         super.onDestroy();
     }
 
@@ -140,6 +146,8 @@ public final class MicService extends Service {
         private Speaker speaker;
         private long helloAt;
         private int answers;
+        private final MuteSync mute = new MuteSync();
+        private byte[] muteSession;
 
         Stream(String address) {
             this.address = address;
@@ -203,11 +211,23 @@ public final class MicService extends Service {
                     set(State.CONNECTING);
                 }
                 int length = l.receive(buffer);
+                if (Protocol.typeOf(buffer, length) == Protocol.MUTE) {
+                    if (mic && isCurrent(buffer, length, Protocol.HEADER + Protocol.SESSION + 5)) {
+                        int o = Protocol.HEADER + Protocol.SESSION;
+                        synchronized (mute) {
+                            boolean behind = mute.receive(ByteBuffer.wrap(buffer).getInt(o), buffer[o + 4] != 0, muted);
+                            muted = mute.muted;
+                            sendMute(l, behind);
+                        }
+                    }
+                    continue;
+                }
                 if (Protocol.typeOf(buffer, length) == Protocol.SOUND) {
                     sound(buffer, length);
                     continue;
                 }
                 playing = speaker.playing();
+                echoPossible = speaker.audibleToMicrophone();
                 if (Protocol.typeOf(buffer, length) == Protocol.ANNOUNCE) {
                     pcName = new String(buffer, Protocol.HEADER, length - Protocol.HEADER, StandardCharsets.UTF_8);
                     remembered = false;
@@ -227,11 +247,41 @@ public final class MicService extends Service {
                     KnownPcs.remember(MicService.this, address, pcName);
                     remembered = true;
                 }
+                if (id != null && mic) sendMute(l, true); // repeated in case one gets lost
                 if (id != null && answers++ % 2 == 0) l.send(info(id), Protocol.HEADER + Protocol.SESSION + 5);
             }
             byte[] last = session;
             session = null;
             if (last != null) l.send(Protocol.packet(Protocol.BYE, Protocol.SESSION).put(last).array(), Protocol.HEADER + Protocol.SESSION);
+        }
+
+        /** Tells the PC about a change here, or in any case if forced. */
+        private void sendMute(Link l, boolean force) {
+            byte[] id = session;
+            if (id == null || l == null) return;
+            byte[] packet;
+            synchronized (mute) {
+                if (!Arrays.equals(id, muteSession)) {
+                    muteSession = id;
+                    mute.start(muted);
+                    force = true;
+                }
+                if (!mute.changed(muted) && !force) return;
+                packet = Protocol.packet(Protocol.MUTE, Protocol.SESSION + 5).put(id)
+                        .putInt(mute.revision).put((byte) (mute.muted ? 1 : 0)).array();
+            }
+            try {
+                l.send(packet, packet.length);
+            } catch (IOException e) {
+                // Sent again within half a second.
+            }
+        }
+
+        private boolean isCurrent(byte[] p, int length, int expected) {
+            byte[] id = session;
+            if (id == null || length < expected) return false;
+            for (int i = 0; i < id.length; i++) if (p[Protocol.HEADER + i] != id[i]) return false;
+            return true;
         }
 
         /** Figures for the PC's connection display. */
@@ -250,9 +300,8 @@ public final class MicService extends Service {
 
         private void sound(byte[] p, int length) {
             int o = Protocol.HEADER + Protocol.SESSION;
-            byte[] id = session;
-            if (id == null || length != o + 4 + JitterBuffer.FRAME * 4) return;
-            for (int i = 0; i < id.length; i++) if (p[Protocol.HEADER + i] != id[i]) return;
+            int expected = o + 4 + JitterBuffer.FRAME * 4;
+            if (length != expected || !isCurrent(p, length, expected)) return;
             speaker.put(ByteBuffer.wrap(p).getInt(o), p, o + 4);
             if (mic) return;
             speaker.muted = muted;
@@ -268,7 +317,7 @@ public final class MicService extends Service {
                 case Protocol.ACCEPTED:
                     byte[] id = new byte[Protocol.SESSION];
                     System.arraycopy(p, Protocol.HEADER + 1, id, 0, id.length);
-                    session = id;
+                    if (!Arrays.equals(id, session)) session = id;
                     set(State.STREAMING);
                     break;
                 case Protocol.PENDING: set(State.WAITING_FOR_APPROVAL); break;
@@ -328,6 +377,7 @@ public final class MicService extends Service {
                         have += n;
                     }
                     boolean silent = muted;
+                    sendMute(link, false);
                     int max = 0;
                     for (int i = 0; i < samples.length; i++) {
                         if (silent) samples[i] = 0;

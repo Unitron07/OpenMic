@@ -41,13 +41,18 @@ No ads, no account, no internet connection needed.
 
 Tap the ring in either app to mute. Minimising the PC window hides it next to the clock; closing it exits.
 
+## Muting
+
+Click the microphone in the PC window or tap it on the phone. Both always show the same.
+
 ## PC sound on the phone and on more headphones
 
 Open the **Speaker** tab in the PC window. Your main device, the one chosen in Windows, comes first. Its volume and
 switch are the Windows volume and mute. Below it you can switch on copies:
 
 - **Your phone.** Without headphones on the phone, Android's echo cancellation keeps the PC's sound out of the
-  microphone, and the phone plays it in call quality. With headphones it plays in full quality.
+  microphone, and the phone plays it in call quality. With headphones, or with *Cancel echo* turned off in the phone app,
+  it plays in full quality.
 - **Any other headphones or speakers** connected to the PC.
 
 The ring shows what the PC is playing; click it to mute everything. Small symbols show how each

@@ -27,7 +27,7 @@ namespace OpenMic
         const int OldAudioPacketSize = AudioPacketSize + FrameBytes; // version 1.0 sent two frames at a time
         const int TimeoutMs = 3000;
 
-        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6, Info = 7, Sound = 8;
+        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6, Info = 7, Sound = 8, Mute = 9;
         const byte Pending = 0, Accepted = 1, Denied = 2, Busy = 3;
 
         /// <summary>Where packets come from and answers go: a UDP address, or a TCP connection over USB.</summary>
@@ -106,6 +106,56 @@ namespace OpenMic
             get { lock (gate) return Active() && activeEnd.Usb != null; }
         }
 
+        // Both sides number their changes, and the higher number wins. See docs/PROTOCOL.md.
+        volatile bool muted;
+        int muteRevision;
+        bool phoneMutes;
+
+        /// <summary>Whether the microphone is muted, here or on the phone.</summary>
+        public bool Muted
+        {
+            get { return muted; }
+            set
+            {
+                Peer to;
+                byte[] body;
+                lock (gate)
+                {
+                    if (value == muted) return;
+                    muted = value;
+                    muteRevision++;
+                    if (!Active() || !phoneMutes) return;
+                    to = activeEnd;
+                    body = MuteBody();
+                }
+                ThreadPool.QueueUserWorkItem(delegate { Send(to, Mute, body); }); // USB can block
+            }
+        }
+
+        byte[] MuteBody()
+        {
+            byte[] b = new byte[SessionSize + 5];
+            Array.Copy(session, b, SessionSize);
+            for (int i = 0; i < 4; i++) b[SessionSize + i] = (byte)(muteRevision >> (24 - 8 * i));
+            b[SessionSize + 4] = (byte)(muted ? 1 : 0);
+            return b;
+        }
+
+        void HandleMute(byte[] p, Peer from)
+        {
+            byte[] answer = null;
+            lock (gate)
+            {
+                if (!IsCurrent(p, from)) return;
+                phoneMutes = true;
+                int o = Header + SessionSize, revision = p[o] << 24 | p[o + 1] << 16 | p[o + 2] << 8 | p[o + 3];
+                bool value = p[o + 4] != 0;
+                if (revision > muteRevision) { muteRevision = revision; muted = value; }
+                else if (revision < muteRevision || value != muted) answer = MuteBody();
+            }
+            if (answer != null) Send(from, Mute, answer);
+        }
+
         public PhoneInfo Phone { get { lock (gate) return info; } }
 
         /// <summary>Audio packets received in this session.</summary>
@@ -140,7 +190,7 @@ namespace OpenMic
 
         static int Elapsed(int since) { return unchecked(Environment.TickCount - since); }
         bool Active() { return session != null && Elapsed(lastHeard) < TimeoutMs; }
-        void EndSession() { session = null; activeToken = null; activeEnd = null; info = new PhoneInfo(); packets = 0; Jitter.Reset(); }
+        void EndSession() { session = null; activeToken = null; activeEnd = null; info = new PhoneInfo(); packets = 0; phoneMutes = false; Jitter.Reset(); }
 
         void Run()
         {
@@ -263,6 +313,9 @@ namespace OpenMic
                         info = next;
                     }
                     break;
+                case Mute:
+                    if (n >= Header + SessionSize + 5) HandleMute(p, from);
+                    break;
                 case Bye:
                     lock (gate) if (n >= Header + SessionSize && IsCurrent(p, from)) EndSession();
                     break;
@@ -307,6 +360,7 @@ namespace OpenMic
                         using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) rng.GetBytes(session);
                         activeToken = token;
                         activeEnd = from;
+                        muteRevision = muted ? 1 : 0; // the phone does the same, so if either is muted, both are
                     }
                     activeName = name;
                     lastHeard = Environment.TickCount;

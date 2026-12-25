@@ -14,6 +14,7 @@ Every packet starts with 6 bytes: `OMIC`, version `1`, and a type. Numbers are b
 | 6 | Bye | phone | 8-byte session ID |
 | 7 | Info | phone | 8-byte session ID, battery % (255 unknown), signed Wi-Fi signal in dBm (0 unknown), ping in 0.1 ms as 2 bytes (65535 unknown), flags (`1`: can play sound; missing before 1.4) |
 | 8 | Sound | PC | 8-byte session ID, 4-byte sequence number, 240 stereo samples |
+| 9 | Mute | both | 8-byte session ID, 4-byte change number, 1 byte (`1`: muted). Since 1.4 |
 
 Status codes: `0` waiting for approval, `1` accepted, `2` blocked, `3` busy with another phone.
 The session ID is only meaningful with code 1.
@@ -24,6 +25,11 @@ work with version 1.0.
 
 **Sound** is the PC's sound: stereo, 48 kHz, signed 16-bit little-endian, left first. One packet holds 5 ms and is 978 bytes,
 about 1.6 Mbit/s. The PC only sends it when that is switched on and the phone's last Info said it can play it.
+
+**Mute.** Either side can mute the microphone. Each change raises the change number by one and is sent at once. The higher
+number wins, and the PC wins a tie. A side that receives a lower number answers with its own state. The phone also repeats its
+state after every accepted Hello, in case a packet was lost. A new session starts at 1 if muted and 0 if not, so if
+either side is muted, both are. The PC only sends Mute after it received one. A phone used only as a speaker does not send it.
 
 **USB.** The PC also listens on TCP port 48123, on its loopback address only. In USB mode it runs
 `adb reverse tcp:48123 tcp:48123`, which makes that port appear on the phone's loopback address. The packets are the

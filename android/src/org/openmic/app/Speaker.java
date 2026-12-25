@@ -11,14 +11,14 @@ import android.os.Process;
 
 /**
  * Plays the PC's sound. With the microphone on and no headphones, it plays as if in a call, because phones only cancel
- * the echo of their own loudspeaker reliably in that mode.
+ * the echo of their own loudspeaker reliably in that mode. That can be switched off for better sound.
  */
 final class Speaker {
     private final AudioManager audio;
     private final boolean withMicrophone;
     private final JitterBuffer jitter = new JitterBuffer();
     private final Thread thread;
-    private volatile boolean stopped, echo;
+    private volatile boolean stopped, echo, audible;
     private volatile long heardAt = -10000;
     private boolean inCall;
     volatile boolean muted;
@@ -32,7 +32,15 @@ final class Speaker {
     }
 
     /** True while the loudspeaker could be heard by the microphone. */
+    boolean audibleToMicrophone() { return audible; }
+
+    /** True while that echo has to be removed. */
     boolean needsEchoCancelling() { return echo; }
+
+    private boolean wantsCall() {
+        audible = withMicrophone && !headphones();
+        return audible && MicService.cancelEcho;
+    }
 
     boolean playing() { return now() - heardAt < 1000; }
 
@@ -57,7 +65,7 @@ final class Speaker {
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
         while (!stopped) {
             if (!playing()) {
-                echo = false;
+                echo = audible = false;
                 try {
                     Thread.sleep(50);
                 } catch (InterruptedException e) {
@@ -65,7 +73,7 @@ final class Speaker {
                 }
                 continue;
             }
-            boolean call = withMicrophone && !headphones();
+            boolean call = wantsCall();
             echo = call;
             try {
                 play(call);
@@ -78,7 +86,7 @@ final class Speaker {
         }
     }
 
-    /** Plays until the sound stops, or headphones are plugged in or out. */
+    /** Plays until the sound stops, headphones are plugged in or out, or echo cancellation is switched. */
     private void play(boolean call) {
         if (call) callMode(true);
         int burst = burst(), minimum = AudioTrack.getMinBufferSize(Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
@@ -112,7 +120,7 @@ final class Speaker {
                 int missed = track.getUnderrunCount();
                 if (missed > underruns) size = track.setBufferSizeInFrames(size + burst);
                 underruns = missed;
-                if (withMicrophone && headphones() == call) return;
+                if (wantsCall() != call) return;
             }
         } finally {
             track.release();

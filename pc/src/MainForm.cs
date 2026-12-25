@@ -41,7 +41,6 @@ namespace OpenMic
         bool updatingDevices;
 
         // Shared with the audio thread.
-        volatile bool muted;
         volatile float peak;
         volatile bool connected;
 
@@ -97,7 +96,7 @@ namespace OpenMic
             StartPosition = FormStartPosition.CenterScreen;
 
             ring.AccessibleName = "Mute";
-            ring.CheckedChanged += delegate { muted = ring.Checked; UpdateStatus(); };
+            ring.CheckedChanged += delegate { receiver.Muted = ring.Checked; UpdateStatus(); };
             status.Font = Pixels("Segoe UI Semibold", 22);
             status.TextAlign = detail.TextAlign = ContentAlignment.TopCenter;
             detail.ForeColor = deviceLabel.ForeColor = gainLabel.ForeColor = gateLabel.ForeColor = eqLabel.ForeColor = Theme.Dim;
@@ -320,7 +319,7 @@ namespace OpenMic
             float max = 0f;
             for (int i = 0; i < count; i++)
             {
-                if (muted) buffer[i] = 0f;
+                if (receiver.Muted) buffer[i] = 0f;
                 max = Math.Max(max, Math.Abs(buffer[i]));
             }
             if (max > peak) peak = max;
@@ -533,7 +532,7 @@ namespace OpenMic
             if (phone == null && recording) StopTest();
             UpdateRecordButton();
             UpdateNoise();
-            Set(status, phone == null ? "Waiting for phone" : muted ? "Muted" : "Live from " + phone);
+            Set(status, phone == null ? "Waiting for phone" : receiver.Muted ? "Muted" : "Live from " + phone);
             if (error != null) Set(detail, "Output error: " + error);
             else if (phone != null)
                 Set(detail, "");
@@ -556,6 +555,7 @@ namespace OpenMic
             bool canListen = phone != null || monitor != null;
             if (listen.Enabled != canListen) { listen.Enabled = canListen; listen.Invalidate(); }
 
+            if (ring.Checked != receiver.Muted) ring.Checked = receiver.Muted; // changed on the phone
             ring.Push(peak, phone != null);
             if (speakerTab.Checked && Visible && !page.Visible) soundPage.Animate();
             peak = 0f;

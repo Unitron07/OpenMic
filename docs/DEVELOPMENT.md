@@ -32,6 +32,7 @@ The other way: Windows output → loopback capture → one buffer per extra outp
 
 Phones cancel the echo of their own speaker reliably only during calls. So with the microphone on and no headphones,
 `Speaker.java` switches the phone to call mode. `MicService` then opens the microphone again with echo cancellation.
+*Cancel echo* in the app turns both off, also while connected.
 
 ## PC
 
