@@ -33,6 +33,7 @@ namespace OpenMic
             Protocol();
             UsbProtocol();
             Voice();
+            Noise();
             if (args.Length == 2 && args[0] == "cable") Cable(args[1]);
             Console.WriteLine(failures == 0 ? "All tests passed." : failures + " check(s) FAILED.");
             return failures;
@@ -303,6 +304,44 @@ namespace OpenMic
             v.EvenOut = true;
             a = Through(v, 1000, -40, out peak); b = Through(v, 1000, -10, out peak);
             Check(b - a < 22 && b > a, "voice: 30 dB between quiet and loud becomes " + (b - a).ToString("F0") + " dB");
+        }
+
+        static void Noise()
+        {
+            double peak, a, b, c;
+            VoiceChain v = new VoiceChain();
+            v.Eq = 2; // Warm
+            a = Through(v, 80, -30, out peak); b = Through(v, 1000, -30, out peak); c = Through(v, 15000, -30, out peak);
+            Check(a > -27.5 && Math.Abs(b + 30) < 0.8 && c < -31.3, "voice: warm EQ lifts lows and softens highs (" + a.ToString("F1") + ", " + b.ToString("F1") + ", " + c.ToString("F1") + " dB)");
+            v.Eq = 3; // Clear
+            a = Through(v, 80, -30, out peak); b = Through(v, 3500, -30, out peak);
+            Check(a < -32 && b > -27.5, "voice: clear EQ cuts lows and lifts speech detail (" + a.ToString("F1") + ", " + b.ToString("F1") + " dB)");
+            v = new VoiceChain();
+            v.SoftenS = true;
+            a = Through(v, 8000, -20, out peak); b = Through(v, 500, -20, out peak);
+            c = Through(v, 8000, -45, out peak);
+            Check(a < -24 && c < -49 && b > -20.3, "voice: softens S sounds (" + a.ToString("F1") + " dB) and keeps vowels (" + b.ToString("F1") + " dB)");
+
+            NoiseRemover n = new NoiseRemover();
+            n.Enabled = true;
+            for (int i = 0; i < 500 && n.Current == NoiseRemover.State.Loading; i++) Thread.Sleep(20);
+            Check(n.Current == NoiseRemover.State.On, "noise removal: loads " + n.Error);
+            Random random = new Random(1);
+            float[] block = new float[128];
+            double before = 0, after = 0, longest = 0;
+            System.Diagnostics.Stopwatch w = System.Diagnostics.Stopwatch.StartNew();
+            for (int k = 0; k < 1500; k++) // 4 seconds in real time
+            {
+                while (w.Elapsed.TotalSeconds < k * 128 / 48000.0) Thread.Sleep(1);
+                for (int i = 0; i < 128; i++) block[i] = (float)(random.NextDouble() - 0.5) * 0.2f;
+                if (k > 750) foreach (float x in block) before += x * x;
+                double started = w.Elapsed.TotalMilliseconds;
+                n.Process(block, 128);
+                longest = Math.Max(longest, w.Elapsed.TotalMilliseconds - started);
+                if (k > 750) foreach (float x in block) after += x * x;
+            }
+            double db = 10 * Math.Log10((after + 1e-12) / before);
+            Check(db < -20, "noise removal: hiss drops by " + (-db).ToString("F0") + " dB, longest wait " + longest.ToString("F1") + " ms");
         }
 
         // ---- Real devices ------------------------------------------------

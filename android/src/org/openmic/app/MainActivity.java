@@ -3,6 +3,7 @@ package org.openmic.app;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
@@ -17,6 +18,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
@@ -27,6 +29,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup.LayoutParams;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
@@ -44,7 +47,7 @@ public final class MainActivity extends Activity {
     private final Map<String, String> found = new TreeMap<>(Collections.reverseOrder()); // address to name; puts "usb" first
     private final Map<String, Long> seen = new HashMap<>();
     private Discovery discovery;
-    private boolean wasLive;
+    private boolean wasLive, screenHeld;
 
     private LinearLayout pickView, liveView, pcList;
     private TextView searching, liveTitle, liveDetail;
@@ -70,14 +73,7 @@ public final class MainActivity extends Activity {
         Button manual = pill("Add a PC by address", R.color.surface, R.color.text);
         manual.setOnClickListener(v -> askForAddress());
         pickView.addView(manual, spaced(16));
-        Switch noise = new Switch(this);
-        noise.setText("Reduce background noise");
-        noise.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        noise.setTextColor(getColor(R.color.text));
-        styleSwitch(noise);
-        noise.setMinHeight(dp(56));
-        noise.setChecked(MicService.preferences(this).getBoolean("noise", true));
-        noise.setOnCheckedChangeListener((v, on) -> MicService.preferences(this).edit().putBoolean("noise", on).apply());
+        Switch noise = option("Reduce background noise", "noise", true);
         pickView.addView(noise, spaced(16));
         root.addView(pickView);
 
@@ -100,6 +96,13 @@ public final class MainActivity extends Activity {
         stop.setOnClickListener(v -> stopService(new Intent(this, MicService.class)));
         liveView.addView(stop, spaced(32));
         root.addView(liveView);
+
+        Switch awake = option("Keep screen on", "awake", false);
+        awake.setOnCheckedChangeListener((v, on) -> {
+            MicService.preferences(this).edit().putBoolean("awake", on).apply();
+            if (on) askForBattery();
+        });
+        root.addView(awake, spaced(8));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -144,6 +147,12 @@ public final class MainActivity extends Activity {
     private void refresh() {
         MicService.State s = MicService.state;
         boolean live = s != MicService.State.IDLE;
+        boolean awake = live && MicService.preferences(this).getBoolean("awake", false);
+        if (awake != screenHeld) {
+            screenHeld = awake;
+            if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
         pickView.setVisibility(live ? View.GONE : View.VISIBLE);
         liveView.setVisibility(live ? View.VISIBLE : View.GONE);
         if (live != wasLive) {
@@ -263,6 +272,20 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
+    /** Once only: asks Android not to stop OpenMic to save battery. */
+    private void askForBattery() {
+        if (MicService.preferences(this).getBoolean("batteryAsked", false)) return;
+        MicService.preferences(this).edit().putBoolean("batteryAsked", true).apply();
+        if (getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName())) return;
+        try {
+            startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.fromParts("package", getPackageName(), null)));
+        } catch (ActivityNotFoundException e) {
+            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+            catch (ActivityNotFoundException ignored) { } // this device has no such setting
+        }
+    }
+
     // ---- Small view helpers ----------------------------------------------
 
     private LinearLayout column() {
@@ -294,6 +317,18 @@ public final class MainActivity extends Activity {
         b.setMinHeight(dp(56));
         b.setPadding(dp(16), dp(10), dp(16), dp(10));
         return b;
+    }
+
+    private Switch option(String label, String key, boolean initially) {
+        Switch s = new Switch(this);
+        s.setText(label);
+        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        s.setTextColor(getColor(R.color.text));
+        styleSwitch(s);
+        s.setMinHeight(dp(56));
+        s.setChecked(MicService.preferences(this).getBoolean(key, initially));
+        s.setOnCheckedChangeListener((v, on) -> MicService.preferences(this).edit().putBoolean(key, on).apply());
+        return s;
     }
 
     /** The system's own switch is almost invisible on a dark background on some phones. */

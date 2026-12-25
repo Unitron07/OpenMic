@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OpenMic")]
 [assembly: AssemblyProduct("OpenMic")]
 [assembly: AssemblyDescription("Use your phone as a microphone on your PC")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace OpenMic
 {
@@ -19,7 +19,8 @@ namespace OpenMic
     {
         public string DeviceId = "";
         public int GainDb, GateDb = VoiceChain.GateOff;
-        public bool LowCut = true, EvenOut, Usb;
+        public int Eq;
+        public bool LowCut = true, EvenOut, SoftenS, Denoise, Usb;
         public Dictionary<string, string> Phones = new Dictionary<string, string>();
 
         static string FilePath
@@ -49,6 +50,9 @@ namespace OpenMic
                     else if (key == "gate" && int.TryParse(value, out number)) s.GateDb = number;
                     else if (key == "lowcut") s.LowCut = value == "1";
                     else if (key == "evenout") s.EvenOut = value == "1";
+                    else if (key == "softens") s.SoftenS = value == "1";
+                    else if (key == "denoise") s.Denoise = value == "1";
+                    else if (key == "eq" && int.TryParse(value, out number) && number >= 0 && number < VoiceChain.EqNames.Length) s.Eq = number;
                     else if (key == "usb") s.Usb = value == "1";
                     // Version 1.0 stored a percentage.
                     else if (key == "volume" && int.TryParse(value, out number)) s.GainDb = (int)Math.Round(VoiceChain.Decibels(number / 100f));
@@ -68,6 +72,9 @@ namespace OpenMic
             b.AppendLine("gate=" + GateDb);
             b.AppendLine("lowcut=" + (LowCut ? 1 : 0));
             b.AppendLine("evenout=" + (EvenOut ? 1 : 0));
+            b.AppendLine("softens=" + (SoftenS ? 1 : 0));
+            b.AppendLine("denoise=" + (Denoise ? 1 : 0));
+            b.AppendLine("eq=" + Eq);
             b.AppendLine("usb=" + (Usb ? 1 : 0));
             foreach (KeyValuePair<string, string> p in Phones) b.AppendLine("phone." + p.Key + "=" + p.Value);
             try

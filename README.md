@@ -13,7 +13,9 @@ No ads, no account, no internet connection needed.
 - Smooths over lost Wi-Fi packets and keeps the delay as short as your network allows.
 - Shows ping, buffer, packet loss, Wi-Fi signal and phone battery while connected.
 - Has gain, a noise gate, a low cut and loudness evening. A limiter always prevents clipping.
-- Lets you hear yourself through your own headphones.
+- Removes background noise such as keyboard clicks, with [DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) built in.
+- Has voice EQ presets and softens harsh S sounds.
+- Lets you hear yourself, or record a test and play it back.
 - Only accepts phones you have allowed on the PC.
 
 That is all it does. It does not send PC audio to the phone.
@@ -54,10 +56,15 @@ USB debugging gives a computer you approve wide access to the phone. Turn it off
 
 | Setting | What it does |
 | --- | --- |
+| Remove background noise | Removes everything that is not speech, including typing while you talk. Adds about 30 ms of delay. Turn off noise reduction in the phone app and in Discord when you use it. |
+| Voice EQ | Natural: less boxy. Warm: fuller. Clear: easier to understand. |
+| Soften S sounds | Turns down sharp "s" and "sh" sounds. |
 | Gain | Makes you louder or quieter, from -12 to +30 dB. |
 | Noise gate | Silences the mic when you are quieter than the slider. The bar shows your level: put the knob above the background noise and below your voice. |
 | Cut low rumble | Removes sound below about 90 Hz, such as desk bumps and fans. |
 | Even out loudness | Brings quiet and loud speech closer together. |
+| Record a test | Records up to 15 seconds as other apps hear it. Click again to play it back. |
+| Keep screen on (phone) | Keeps the screen on while connected, which can make Wi-Fi delay shorter. The first time, it also asks Android not to stop OpenMic to save battery. |
 | Reduce background noise (phone) | The phone's own noise reduction. Turning it off sounds more natural and may shorten the delay. |
 
 ## Delay
@@ -103,4 +110,5 @@ Neither app uses any third-party library. More in [docs/DEVELOPMENT.md](docs/DEV
 ## License
 
 [MIT](LICENSE). VB-CABLE is separate donationware by VB-Audio. It is not included here because its
-licence does not allow bundling without an agreement.
+licence does not allow bundling without an agreement. DeepFilterNet is included under the MIT License, see
+[THIRD_PARTY.md](THIRD_PARTY.md).

@@ -351,6 +351,12 @@ namespace OpenMic
             ForeColor = Theme.Text;
         }
 
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            Invalidate(); // the arrow moves with the right edge
+        }
+
         protected override void OnDrawItem(DrawItemEventArgs e)
         {
             if (e.Index < 0) return;

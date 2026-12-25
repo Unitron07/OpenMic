@@ -3,7 +3,8 @@
 ```
 pc/src/Receiver.cs       network, pairing, sessions
 pc/src/JitterBuffer.cs   packet reordering, loss concealment, clock drift
-pc/src/VoiceChain.cs     low cut, noise gate, gain, compressor, limiter
+pc/src/NoiseRemover.cs   DeepFilterNet, loaded from inside the exe
+pc/src/VoiceChain.cs     low cut, noise gate, gain, EQ, compressor, de-esser, limiter
 pc/src/UsbLink.cs        USB cable mode, through adb
 pc/src/Wasapi.cs         Windows audio output
 pc/src/MainForm.cs       window and tray icon
@@ -17,7 +18,7 @@ android/src/.../MainActivity.java  screens
 android/src/.../LevelRing.java     the ring, same drawing as on the PC
 ```
 
-Path of the audio: phone microphone → UDP → jitter buffer → voice processing and mute → WASAPI → `CABLE Input` →
+Path of the audio: phone microphone → UDP → jitter buffer → noise removal → voice processing and mute → WASAPI → `CABLE Input` →
 `CABLE Output` → your app.
 
 ## PC
@@ -41,6 +42,10 @@ It plays a tone into the cable and checks that it comes out as a microphone.
 
 After changing the logo in `Controls.cs`, compile `pc\tools\MakeIcon.cs` together with it and run it with the path
 of `pc\app.ico`.
+
+Noise removal uses the official Windows build of DeepFilterNet 0.5.6. `pc\build.ps1` downloads it once, checks its
+SHA-256 and packs it into the exe, which is why the exe is about 40 MB. It is unpacked to `%LOCALAPPDATA%\OpenMic` when
+noise removal is first switched on.
 
 Settings are in `%APPDATA%\OpenMic\settings.txt`. Set `OPENMIC_DATA` to use another folder, and
 `OPENMIC_PORT` to run a second copy on another port. On the phone, enter `address:port` to reach it.
