@@ -43,7 +43,7 @@ Tap the ring in either app to mute. Minimising the PC window hides it next to th
 
 ## PC sound on the phone and on more headphones
 
-Click the speaker icon in the PC window. Windows keeps playing on its normal output, and you can switch on copies:
+Open the **Speaker** tab in the PC window. Windows keeps playing on its normal output, and you can switch on copies:
 
 - **Your phone.** Without headphones on the phone, Android's echo cancellation keeps the PC's sound out of the
   microphone, and the phone plays it in call quality. With headphones it plays in full quality.

@@ -66,7 +66,8 @@ namespace OpenMic
         readonly LevelRing ring = new LevelRing();
         readonly IconButton gear = new IconButton(IconButton.Gear, "Settings");
         readonly SettingsPage page;
-        readonly IconButton speaker = new IconButton(IconButton.Speaker, "Sound");
+        readonly TabButton micTab = new TabButton(IconButton.Microphone, "Mic"), speakerTab = new TabButton(IconButton.Speaker, "Speaker");
+        readonly Panel micPage = new Panel();
         readonly SoundPage soundPage;
         readonly SoundSharer sharer;
         List<AudioDevice> real = new List<AudioDevice>();
@@ -147,12 +148,19 @@ namespace OpenMic
             gear.Click += delegate { page.Open(); };
 
             sharer = new SoundSharer(settings.Copies, receiver.SendSound);
-            soundPage = new SoundPage(settings, sharer, S, status.Font);
-            soundPage.Closed += delegate { soundPage.Visible = false; settings.Save(); speaker.Focus(); };
+            soundPage = new SoundPage(settings, sharer, S);
             soundPage.Changed += delegate { ApplySound(); };
-            speaker.Click += delegate { ApplySound(); soundPage.Open(); };
+            micTab.Font = speakerTab.Font = Pixels("Segoe UI Semibold", 16);
+            micTab.Checked = true;
+            speakerTab.CheckedChanged += delegate
+            {
+                if (speakerTab.Checked) ApplySound(); // shows what is plugged in right now
+                soundPage.Visible = speakerTab.Checked;
+                micPage.Visible = !speakerTab.Checked;
+            };
 
-            Controls.AddRange(new Control[] { page, soundPage, gear, speaker, ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
+            Controls.AddRange(new Control[] { page, micTab, speakerTab, gear, micPage, soundPage });
+            micPage.Controls.AddRange(new Control[] { ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
                 eqLabel, eq, denoise, lowCut, evenOut, softenS, usbToggle, usbText, listen, record, stats });
 
             gain.Value = settings.GainDb;
@@ -202,10 +210,10 @@ namespace OpenMic
         /// <summary>Ring and status on the left, controls on the right, connection figures along the bottom.</summary>
         void Arrange()
         {
-            int margin = S(28), leftWidth = S(290), left = margin, right = left + leftWidth + S(36), width = S(500), h;
+            int top = S(58), margin = S(28), leftWidth = S(290), left = margin, right = left + leftWidth + S(36), width = S(500), h;
 
-            // Right column
-            int y = margin;
+            // Right column. Everything but the tabs is placed relative to the page below them.
+            int y = S(16);
             if (showPair)
             {
                 int pad = S(16), inner = width - 2 * pad;
@@ -262,7 +270,7 @@ namespace OpenMic
 
             // Left column, centred beside the right one
             int ringSize = S(270), statusHeight = TextHeight(status, leftWidth), detailHeight = TextHeight(detail, leftWidth);
-            y = margin + Math.Max(0, (columns - margin - ringSize - S(8) - statusHeight - S(4) - detailHeight - S(18 + 36)) / 2);
+            y = S(16) + Math.Max(0, (columns - S(16) - ringSize - S(8) - statusHeight - S(4) - detailHeight - S(18 + 36)) / 2);
             ring.SetBounds(left + (leftWidth - ringSize) / 2, y, ringSize, ringSize);
             y += ringSize + S(8);
             status.SetBounds(left, y, leftWidth, statusHeight);
@@ -276,13 +284,15 @@ namespace OpenMic
             y = Math.Max(columns, y + S(36)) + S(24);
             stats.SetBounds(left, y, right + width - left, S(70));
             int height = y + S(70 + 24);
-            gear.SetBounds(S(20), S(20), S(36), S(36));
 
-            Size wanted = new Size(right + width + margin, height);
+            Size wanted = new Size(right + width + margin, top + height);
             if (ClientSize != wanted) ClientSize = wanted;
-            speaker.SetBounds(S(60), S(20), S(36), S(36));
             page.SetBounds(0, 0, wanted.Width, wanted.Height);
-            soundPage.SetBounds(0, 0, wanted.Width, wanted.Height);
+            micTab.SetBounds(margin, S(14), S(96), S(40));
+            speakerTab.SetBounds(margin + S(104), S(14), S(124), S(40));
+            gear.SetBounds(wanted.Width - S(20 + 36), S(16), S(36), S(36));
+            micPage.SetBounds(0, top, wanted.Width, height);
+            soundPage.SetBounds(0, top, wanted.Width, height);
         }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -541,7 +551,7 @@ namespace OpenMic
             if (pending != null)
             {
                 Set(pairText, "\"" + pending + "\" wants to connect");
-                if (!showPair) { pairPanel.Visible = showPair = true; page.Visible = soundPage.Visible = false; Restore(); }
+                if (!showPair) { pairPanel.Visible = showPair = true; page.Visible = false; micTab.Checked = true; Restore(); }
             }
             else if (showPair) pairPanel.Visible = showPair = false;
 

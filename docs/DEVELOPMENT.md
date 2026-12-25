@@ -8,7 +8,7 @@ pc/src/VoiceChain.cs     low cut, noise gate, gain, EQ, compressor, de-esser, li
 pc/src/UsbLink.cs        USB cable mode, through adb
 pc/src/Wasapi.cs         Windows audio devices and output
 pc/src/SystemSound.cs    captures the PC's sound and copies it to other outputs and the phone
-pc/src/SoundPage.cs      page behind the speaker icon
+pc/src/SoundPage.cs      the Speaker tab
 pc/src/MainForm.cs       window and tray icon
 pc/src/SettingsPage.cs   settings page behind the gear
 pc/src/Startup.cs        starting with Windows

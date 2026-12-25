@@ -6,7 +6,7 @@ using System.Windows.Forms;
 
 namespace OpenMic
 {
-    /// <summary>Covers the main window. Chooses where else the PC's sound is played.</summary>
+    /// <summary>The Speaker tab. Chooses where else the PC's sound is played.</summary>
     sealed class SoundPage : Panel
     {
         sealed class Row
@@ -20,26 +20,21 @@ namespace OpenMic
         readonly Settings settings;
         readonly SoundSharer sharer;
         readonly Func<float, int> scale;
-        readonly IconButton back = new IconButton(IconButton.Back, "Back");
-        readonly Label title = new Label(), mainName = new Label(), warning = new Label();
+        readonly Label mainName = new Label(), warning = new Label();
         readonly Label[] headings = new Label[4];
         readonly Panel list = new Panel();
         readonly List<Row> rows = new List<Row>();
         string signature;
 
-        public event EventHandler Closed, Changed;
+        public event EventHandler Changed;
 
-        public SoundPage(Settings settings, SoundSharer sharer, Func<float, int> scale, Font titleFont)
+        public SoundPage(Settings settings, SoundSharer sharer, Func<float, int> scale)
         {
             this.settings = settings;
             this.sharer = sharer;
             this.scale = scale;
             BackColor = Theme.Back;
             Visible = false;
-            back.Click += delegate { Closed(this, EventArgs.Empty); };
-            title.Text = "Sound";
-            title.Font = titleFont;
-            title.TextAlign = ContentAlignment.MiddleLeft;
             string[] names = { "Windows output", "Also play on", "Volume", "Delay" };
             for (int i = 0; i < names.Length; i++)
             {
@@ -52,17 +47,10 @@ namespace OpenMic
             warning.ForeColor = Theme.Warn;
             list.AutoScroll = true;
             list.HandleCreated += delegate { SetWindowTheme(list.Handle, "DarkMode_Explorer", null); };
-            Controls.AddRange(new Control[] { back, title, mainName, warning, list });
+            Controls.AddRange(new Control[] { mainName, warning, list });
         }
 
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr window, string app, string ids);
-
-        public void Open()
-        {
-            Visible = true;
-            BringToFront();
-            back.Focus();
-        }
 
         /// <summary>Lists what is plugged in now. The phone always comes first.</summary>
         public void Show(List<AudioDevice> present, string phone, bool phoneCanPlay)
@@ -143,12 +131,10 @@ namespace OpenMic
             if (list.Parent == null) return;
             int margin = S(28), name = S(330), slider = S(140), value = S(62), gap = S(22);
             int volume = name + gap, delay = volume + slider + value + gap;
-            back.SetBounds(S(20), S(20), S(36), S(36));
-            title.SetBounds(S(64), S(20), S(300), S(36));
-            headings[0].SetBounds(margin, S(84), name, S(22));
-            mainName.SetBounds(margin, S(112), Width - 2 * margin, S(22));
-            warning.SetBounds(margin, S(136), Width - 2 * margin, S(22));
-            int top = S(172);
+            headings[0].SetBounds(margin, S(16), name, S(22));
+            mainName.SetBounds(margin, S(44), Width - 2 * margin, S(22));
+            warning.SetBounds(margin, S(68), Width - 2 * margin, S(22));
+            int top = S(108);
             headings[1].SetBounds(margin, top, name, S(22));
             headings[2].SetBounds(margin + volume, top, slider, S(22));
             headings[3].SetBounds(margin + delay, top, slider, S(22));

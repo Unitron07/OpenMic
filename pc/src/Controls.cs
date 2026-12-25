@@ -178,7 +178,7 @@ namespace OpenMic
     /// <summary>A symbol from the icon font that comes with Windows 10 and 11.</summary>
     sealed class IconButton : Button
     {
-        public const string Gear = "\uE713", Back = "\uE72B", Speaker = "\uE767";
+        public const string Gear = "\uE713", Back = "\uE72B", Speaker = "\uE767", Microphone = "\uE720";
         readonly string symbol;
         bool hover;
 
@@ -206,6 +206,46 @@ namespace OpenMic
             }
             using (Font f = new Font("Segoe MDL2 Assets", Height * 0.5f, GraphicsUnit.Pixel))
                 TextRenderer.DrawText(g, symbol, f, ClientRectangle, hover ? Theme.Text : Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+
+    /// <summary>One of the tabs at the top of the window. Being a radio button, it works with the arrow keys.</summary>
+    sealed class TabButton : RadioButton
+    {
+        readonly string symbol;
+        bool over;
+
+        public TabButton(string symbol, string text)
+        {
+            this.symbol = symbol;
+            Text = text;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            AccessibleRole = AccessibleRole.PageTab;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { over = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color ink = Checked || over ? Theme.Text : Theme.Dim;
+            float line = Height * 0.075f;
+            int bottom = Height - (int)(line * 2);
+            const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            using (Font icons = new Font("Segoe MDL2 Assets", Font.Size, GraphicsUnit.Pixel))
+            {
+                int icon = TextRenderer.MeasureText(g, symbol, icons, Size.Empty, flags).Width, gap = icon / 2;
+                int left = (Width - icon - gap - TextRenderer.MeasureText(g, Text, Font, Size.Empty, flags).Width) / 2;
+                TextRenderer.DrawText(g, symbol, icons, new Rectangle(left, 1, icon + 2, bottom), Checked ? Theme.Live : ink, flags);
+                TextRenderer.DrawText(g, Text, Font, new Rectangle(left + icon + gap, 0, Width, bottom), ink, flags);
+            }
+            if (Checked || Focused && ShowFocusCues)
+                using (GraphicsPath p = Theme.Round(new RectangleF(0, Height - line - 1, Width - 1, line), line / 2 - 0.1f))
+                using (Brush b = new SolidBrush(Checked ? Theme.Live : Theme.Dim)) g.FillPath(b, p);
         }
     }
 
