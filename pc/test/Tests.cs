@@ -1,0 +1,280 @@
+using System;
+using System.Collections.Generic;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace OpenMic
+{
+    /// <summary>
+    /// Tests.exe             checks the jitter buffer and the network protocol; no sound devices needed.
+    /// Tests.exe cable NAME  also plays a tone into the virtual cable whose devices contain NAME and records it back.
+    /// Tests.exe listen NAME SECONDS  prints the level and main frequency heard on a microphone.
+    /// Tests.exe listen-output NAME SECONDS  does the same for whatever an output device is playing.
+    /// </summary>
+    static class Tests
+    {
+        const double Tone = 1000;
+        static int failures;
+
+        static int Main(string[] args)
+        {
+            if (args.Length == 3 && args[0] == "listen") { Listen(Find(Wasapi.Capture, args[1]), double.Parse(args[2]), false); return 0; }
+            if (args.Length == 3 && args[0] == "listen-output") { Listen(Find(Wasapi.Render, args[1]), double.Parse(args[2]), true); return 0; }
+            CleanStream();
+            DriftIsAbsorbed(1.0003);
+            DriftIsAbsorbed(0.9997);
+            LossAndReordering();
+            StallRecovers();
+            Protocol();
+            if (args.Length == 2 && args[0] == "cable") Cable(args[1]);
+            Console.WriteLine(failures == 0 ? "All tests passed." : failures + " check(s) FAILED.");
+            return failures;
+        }
+
+        static void Check(bool ok, string what)
+        {
+            Console.WriteLine((ok ? "ok    " : "FAIL  ") + what);
+            if (!ok) failures++;
+        }
+
+        static byte[] ToneFrame(long seq)
+        {
+            short[] s = new short[480];
+            for (int i = 0; i < 480; i++) s[i] = (short)(16000 * Math.Sin(2 * Math.PI * Tone * (seq * 480 + i) / 48000));
+            byte[] b = new byte[960];
+            Buffer.BlockCopy(s, 0, b, 0, 960);
+            return b;
+        }
+
+        /// <summary>Largest second difference: near 0.0086 for a clean 1 kHz tone at this level, far more for a click.</summary>
+        static double Roughness(List<float> x, int from)
+        {
+            double worst = 0;
+            for (int i = from + 2; i < x.Count; i++) worst = Math.Max(worst, Math.Abs(x[i] - 2 * x[i - 1] + x[i - 2]));
+            return worst;
+        }
+
+        static double Power(IList<float> x, int from, int count, double hz)
+        {
+            double re = 0, im = 0;
+            for (int i = 0; i < count; i++)
+            {
+                double a = 2 * Math.PI * hz * i / 48000;
+                re += x[from + i] * Math.Cos(a);
+                im += x[from + i] * Math.Sin(a);
+            }
+            return 2 * Math.Sqrt(re * re + im * im) / count; // amplitude
+        }
+
+        static void CleanStream()
+        {
+            JitterBuffer j = new JitterBuffer();
+            List<float> heard = new List<float>();
+            float[] o = new float[480];
+            for (long s = 0; s < 1000; s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, 480); heard.AddRange(o); }
+            Check(j.Lost == 0 && j.Underruns == 0, "clean stream: nothing lost");
+            Check(Roughness(heard, 4800) < 0.012, "clean stream: no clicks (" + Roughness(heard, 4800).ToString("F4") + ")");
+            Check(Math.Abs(Power(heard, 48000, 48000, Tone) - 0.488) < 0.02, "clean stream: level preserved");
+        }
+
+        static void DriftIsAbsorbed(double speed)
+        {
+            JitterBuffer j = new JitterBuffer();
+            float[] o = new float[480];
+            long sent = 0;
+            int maxDepth = 0;
+            for (int t = 0; t < 60000; t++) // ten minutes
+            {
+                while (sent <= t * speed) { j.Put((uint)sent, ToneFrame(sent), 0); sent++; }
+                j.Read(o, 480);
+                if (t > 1000) maxDepth = Math.Max(maxDepth, j.DepthMs);
+            }
+            Check(j.Underruns <= 2 && maxDepth < 80, "clock drift x" + speed + ": " + j.Underruns + " dropouts, buffer at most " + maxDepth + " ms");
+        }
+
+        static void LossAndReordering()
+        {
+            JitterBuffer j = new JitterBuffer();
+            Random r = new Random(1);
+            List<float> heard = new List<float>();
+            float[] o = new float[480];
+            int dropped = 0;
+            for (long s = 0; s < 3000; s += 2)
+            {
+                bool swap = r.Next(10) == 0;
+                for (int k = 0; k < 2; k++)
+                {
+                    long q = swap ? s + 1 - k : s + k;
+                    if (s > 100 && r.Next(50) == 0) dropped++; else j.Put((uint)q, ToneFrame(q), 0);
+                    j.Read(o, 480);
+                    heard.AddRange(o);
+                }
+            }
+            Check(Math.Abs(j.Lost - dropped) <= 5, "loss: " + dropped + " dropped, " + j.Lost + " concealed");
+            // Mirroring a frame can double the tone's slope change (0.128 here); an unsmoothed gap jumps by about 0.5.
+            Check(Roughness(heard, 4800) < 0.14, "loss: gaps are smoothed (" + Roughness(heard, 4800).ToString("F4") + ")");
+        }
+
+        static void StallRecovers()
+        {
+            JitterBuffer j = new JitterBuffer();
+            float[] o = new float[480];
+            long s = 0;
+            for (; s < 200; s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, 480); }
+            for (int i = 0; i < 50; i++) j.Read(o, 480); // half a second of silence from the network
+            for (int i = 0; i < 50; i++, s++) j.Put((uint)s, ToneFrame(s), 0); // then all of it at once
+            for (int i = 0; i < 300; i++, s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, 480); }
+            Check(j.DepthMs < 100, "stall: delay returns to normal (" + j.DepthMs + " ms)");
+        }
+
+        // ---- Protocol ----------------------------------------------------
+
+        static byte[] Packet(byte type, params byte[][] parts)
+        {
+            List<byte> b = new List<byte>(Encoding.ASCII.GetBytes("OMIC"));
+            b.Add(1);
+            b.Add(type);
+            foreach (byte[] p in parts) b.AddRange(p);
+            return b.ToArray();
+        }
+
+        static byte[] BigEndian(uint v) { return new byte[] { (byte)(v >> 24), (byte)(v >> 16), (byte)(v >> 8), (byte)v }; }
+
+        static byte[] Ask(UdpClient c, byte[] p)
+        {
+            c.Send(p, p.Length);
+            IPEndPoint from = null;
+            try { return c.Receive(ref from); } catch (SocketException) { return new byte[7]; }
+        }
+
+        static UdpClient Phone(int port)
+        {
+            UdpClient c = new UdpClient();
+            c.Client.ReceiveTimeout = 1000;
+            c.Connect(IPAddress.Loopback, port);
+            return c;
+        }
+
+        static void Protocol()
+        {
+            const int port = 48999;
+            using (Receiver r = new Receiver(port, new Dictionary<string, string>()))
+            using (UdpClient a = Phone(port))
+            using (UdpClient b = Phone(port))
+            {
+                byte[] tokenA = new byte[16], tokenB = new byte[16];
+                tokenA[0] = 1; tokenB[0] = 2;
+                byte[] helloA = Packet(3, tokenA, Encoding.UTF8.GetBytes("Phone A")), helloB = Packet(3, tokenB, Encoding.UTF8.GetBytes("Phone B"));
+
+                byte[] found = Ask(a, Packet(1));
+                Check(found[5] == 2 && Encoding.UTF8.GetString(found, 6, found.Length - 6) == Environment.MachineName, "discovery returns the PC name");
+                Check(Ask(a, helloA)[6] == 0 && r.PendingPhone == "Phone A", "unknown phone has to be allowed first");
+                a.Send(Packet(5, new byte[8], BigEndian(1), new byte[960]), 978);
+                Check(r.ConnectedPhone == null, "audio is ignored before pairing");
+                r.AnswerPending(true);
+                byte[] ok = Ask(a, helloA);
+                Check(ok[6] == 1 && r.ConnectedPhone == "Phone A", "allowed phone connects");
+                byte[] session = new byte[8];
+                Array.Copy(ok, 7, session, 0, 8);
+
+                Ask(b, helloB);
+                r.AnswerPending(false);
+                Check(Ask(b, helloB)[6] == 2, "blocked phone is refused");
+                b.Send(Packet(6, session), 14);
+                Thread.Sleep(100);
+                Check(r.ConnectedPhone == "Phone A", "another device cannot end the session");
+
+                a.Send(new byte[] { 1, 2, 3 }, 3);
+                a.Send(Packet(5, session, new byte[3]), 17);
+                Check(Ask(a, helloA)[6] == 1, "malformed packets are ignored");
+                a.Send(Packet(6, session), 14);
+                Thread.Sleep(100);
+                Check(r.ConnectedPhone == null, "goodbye ends the session");
+            }
+        }
+
+        // ---- Real devices ------------------------------------------------
+
+        [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioCaptureClient
+        {
+            [PreserveSig] int GetBuffer(out IntPtr data, out int frames, out int flags, out long devicePosition, out long qpc);
+            void ReleaseBuffer(int frames);
+            int GetNextPacketSize();
+        }
+
+        static AudioDevice Find(int flow, string name)
+        {
+            foreach (AudioDevice d in Wasapi.List(flow)) if (d.Name.Contains(name)) return d;
+            throw new Exception("No device containing: " + name);
+        }
+
+        static List<float> Record(AudioDevice device, double seconds, bool loopback)
+        {
+            IAudioClient c = Wasapi.Open(device.Id);
+            WaveFormat f = WaveFormat.Pcm16(48000, 1);
+            c.Initialize(0, Wasapi.AutoConvert | Wasapi.GoodResampler | (loopback ? 0x00020000u : 0u), 2000000, 0, ref f, IntPtr.Zero);
+            Guid iid = typeof(IAudioCaptureClient).GUID;
+            IAudioCaptureClient cap = (IAudioCaptureClient)c.GetService(ref iid);
+            List<float> all = new List<float>();
+            c.Start();
+            DateTime end = DateTime.UtcNow.AddSeconds(seconds);
+            while (DateTime.UtcNow < end)
+            {
+                Thread.Sleep(5);
+                while (cap.GetNextPacketSize() > 0)
+                {
+                    IntPtr p; int n, flags; long pos, qpc;
+                    if (cap.GetBuffer(out p, out n, out flags, out pos, out qpc) != 0) break;
+                    short[] s = new short[n];
+                    if ((flags & 2) == 0) Marshal.Copy(p, s, 0, n);
+                    foreach (short v in s) all.Add(v / 32768f);
+                    cap.ReleaseBuffer(n);
+                }
+            }
+            c.Stop();
+            return all;
+        }
+
+        static void Listen(AudioDevice mic, double seconds, bool loopback)
+        {
+            Console.WriteLine("Listening to " + mic.Name);
+            List<float> x = Record(mic, seconds, loopback);
+            for (int at = 0; at + 24000 <= x.Count; at += 24000)
+            {
+                double sum = 0, best = 0, hz = 0;
+                for (int i = 0; i < 24000; i++) sum += x[at + i] * x[at + i];
+                for (double h = 50; h <= 4000; h += 10) { double p = Power(x, at, 4800, h); if (p > best) { best = p; hz = h; } }
+                Console.WriteLine((at / 48000.0).ToString("F1") + " s  rms " + Math.Sqrt(sum / 24000).ToString("F4") + "  strongest " + hz + " Hz at " + best.ToString("F4"));
+            }
+        }
+
+        static void Cable(string name)
+        {
+            AudioDevice speaker = Find(Wasapi.Render, name), mic = Find(Wasapi.Capture, name);
+            JitterBuffer j = new JitterBuffer();
+            bool run = true;
+            Thread feeder = new Thread(delegate()
+            {
+                System.Diagnostics.Stopwatch w = System.Diagnostics.Stopwatch.StartNew();
+                for (long s = 0; run; s++)
+                {
+                    while (w.ElapsedMilliseconds < s * 10) Thread.Sleep(1);
+                    j.Put((uint)s, ToneFrame(s), 0);
+                }
+            });
+            feeder.Start();
+            List<float> x, played;
+            string error;
+            using (AudioOutput o = new AudioOutput(speaker.Id, j.Read)) { Thread.Sleep(1000); played = Record(speaker, 3, true); x = Record(mic, 4, false); error = o.Error; }
+            run = false;
+            double sent = played.Count > 96000 ? Power(played, 48000, 48000, Tone) : 0;
+            Check(sent > 0.05, "output: tone reaches \"" + speaker.Name + "\" (level " + sent.ToString("F3") + ")");
+            double level = x.Count > 96000 ? Power(x, 48000, 48000, Tone) : 0;
+            Check(error == null && level > 0.05, "cable: tone played into \"" + speaker.Name + "\" is heard on \"" + mic.Name + "\" (level " + level.ToString("F3") + ", " + j.Underruns + " dropouts" + (error == null ? "" : ", " + error) + ")");
+        }
+    }
+}

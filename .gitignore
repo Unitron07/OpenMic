@@ -1,0 +1,5 @@
+dist/
+pc/obj/
+android/build/
+*.keystore
+*.idsig
