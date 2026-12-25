@@ -63,6 +63,7 @@ namespace OpenMic
         {
             trusted = trustedPhones;
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+            KeepPrivate(socket);
             socket.ReceiveBufferSize = 1 << 18;
             // Without this, a phone that vanishes makes the next receive fail (WSAECONNRESET).
             socket.IOControl(unchecked((int)0x9800000C), new byte[4], null);
@@ -75,6 +76,7 @@ namespace OpenMic
 
             // Only reachable from this PC. UsbLink connects it to the phone.
             usbListener = new TcpListener(IPAddress.Loopback, port);
+            KeepPrivate(usbListener.Server);
             try { usbListener.Start(); }
             catch (SocketException) { usbListener = null; return; }
             Thread usb = new Thread(AcceptUsb);
@@ -82,6 +84,15 @@ namespace OpenMic
             usb.Name = "USB connections";
             usb.Start();
         }
+
+        /// <summary>
+        /// Programs started from here would otherwise get a copy of the socket. adb keeps running after OpenMic
+        /// closes, so the port would stay taken and OpenMic could not start again.
+        /// </summary>
+        static void KeepPrivate(Socket s) { SetHandleInformation(s.Handle, 1, 0); }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        static extern bool SetHandleInformation(IntPtr handle, int mask, int flags);
 
         public string ConnectedPhone
         {
@@ -152,7 +163,7 @@ namespace OpenMic
             while (!closing)
             {
                 TcpClient client;
-                try { client = usbListener.AcceptTcpClient(); }
+                try { client = usbListener.AcceptTcpClient(); KeepPrivate(client.Client); }
                 catch (SocketException) { if (closing) return; Thread.Sleep(50); continue; }
                 catch (InvalidOperationException) { return; }
                 if (Interlocked.Increment(ref usbClients) > 8) { Interlocked.Decrement(ref usbClients); client.Close(); continue; }

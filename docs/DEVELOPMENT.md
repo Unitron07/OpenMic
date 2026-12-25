@@ -8,6 +8,8 @@ pc/src/VoiceChain.cs     low cut, noise gate, gain, EQ, compressor, de-esser, li
 pc/src/UsbLink.cs        USB cable mode, through adb
 pc/src/Wasapi.cs         Windows audio output
 pc/src/MainForm.cs       window and tray icon
+pc/src/SettingsPage.cs   settings page behind the gear
+pc/src/Startup.cs        starting with Windows
 pc/src/Controls.cs       colours and the custom dark controls
 pc/test/Tests.cs         tests
 android/src/.../Discovery.java     finds PCs

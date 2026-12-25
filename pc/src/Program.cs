@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OpenMic")]
 [assembly: AssemblyProduct("OpenMic")]
 [assembly: AssemblyDescription("Use your phone as a microphone on your PC")]
-[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
 
 namespace OpenMic
 {
@@ -21,6 +21,7 @@ namespace OpenMic
         public int GainDb, GateDb = VoiceChain.GateOff;
         public int Eq;
         public bool LowCut = true, EvenOut, SoftenS, Denoise, Usb;
+        public bool StartMinimized = true, CloseToTray;
         public Dictionary<string, string> Phones = new Dictionary<string, string>();
 
         static string FilePath
@@ -53,6 +54,8 @@ namespace OpenMic
                     else if (key == "softens") s.SoftenS = value == "1";
                     else if (key == "denoise") s.Denoise = value == "1";
                     else if (key == "eq" && int.TryParse(value, out number) && number >= 0 && number < VoiceChain.EqNames.Length) s.Eq = number;
+                    else if (key == "startminimized") s.StartMinimized = value == "1";
+                    else if (key == "closetotray") s.CloseToTray = value == "1";
                     else if (key == "usb") s.Usb = value == "1";
                     // Version 1.0 stored a percentage.
                     else if (key == "volume" && int.TryParse(value, out number)) s.GainDb = (int)Math.Round(VoiceChain.Decibels(number / 100f));
@@ -75,6 +78,8 @@ namespace OpenMic
             b.AppendLine("softens=" + (SoftenS ? 1 : 0));
             b.AppendLine("denoise=" + (Denoise ? 1 : 0));
             b.AppendLine("eq=" + Eq);
+            b.AppendLine("startminimized=" + (StartMinimized ? 1 : 0));
+            b.AppendLine("closetotray=" + (CloseToTray ? 1 : 0));
             b.AppendLine("usb=" + (Usb ? 1 : 0));
             foreach (KeyValuePair<string, string> p in Phones) b.AppendLine("phone." + p.Key + "=" + p.Value);
             try
@@ -89,8 +94,10 @@ namespace OpenMic
 
     static class Program
     {
+        [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int process);
+
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
             System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
             Application.EnableVisualStyles();
@@ -98,15 +105,21 @@ namespace OpenMic
             // For development: a second copy can run on its own port.
             int port;
             if (!int.TryParse(Environment.GetEnvironmentVariable("OPENMIC_PORT"), out port)) port = Receiver.DefaultPort;
+            if (port != Receiver.DefaultPort) Startup.Name += " " + port;
             bool first;
             using (new Mutex(true, "OpenMic.SingleInstance." + port, out first))
+            using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, "OpenMic.Show." + port))
             {
                 if (!first)
                 {
-                    MessageBox.Show("OpenMic is already running. Look for its icon near the clock.", "OpenMic");
+                    // It is probably hidden in the tray: bring that window up instead of starting twice.
+                    AllowSetForegroundWindow(-1);
+                    show.Set();
                     return;
                 }
+                Startup.Refresh();
                 Settings settings = Settings.Load();
+                bool hidden = settings.StartMinimized && Array.IndexOf(args, Startup.Argument) >= 0;
                 Receiver receiver;
                 try { receiver = new Receiver(port, new Dictionary<string, string>(settings.Phones)); }
                 catch (SocketException e)
@@ -115,7 +128,7 @@ namespace OpenMic
                     return;
                 }
                 using (receiver)
-                using (UsbLink usb = new UsbLink(port)) Application.Run(new MainForm(settings, receiver, usb));
+                using (UsbLink usb = new UsbLink(port)) Application.Run(new MainForm(settings, receiver, usb, show, hidden));
             }
         }
     }

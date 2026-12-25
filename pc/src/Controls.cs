@@ -175,6 +175,40 @@ namespace OpenMic
         }
     }
 
+    /// <summary>A symbol from the icon font that comes with Windows 10 and 11.</summary>
+    sealed class IconButton : Button
+    {
+        public const string Gear = "\uE713", Back = "\uE72B";
+        readonly string symbol;
+        bool hover;
+
+        public IconButton(string symbol, string name)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            this.symbol = symbol;
+            Text = name; // not drawn, but read out by screen readers
+            AccessibleRole = AccessibleRole.PushButton;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; base.OnMouseEnter(e); Invalidate(); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; base.OnMouseLeave(e); Invalidate(); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Parent.BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = Theme.Round(new RectangleF(1, 1, Width - 2.5f, Height - 2.5f), Height * 0.18f))
+            {
+                if (hover) using (Brush b = new SolidBrush(Theme.Raised)) g.FillPath(b, p);
+                if (Focused && ShowFocusCues) using (Pen pen = new Pen(Theme.Text, 2f)) g.DrawPath(pen, p);
+            }
+            using (Font f = new Font("Segoe MDL2 Assets", Height * 0.5f, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, symbol, f, ClientRectangle, hover ? Theme.Text : Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+
     sealed class Slider : Control
     {
         readonly int minimum, maximum, mark;
@@ -280,12 +314,12 @@ namespace OpenMic
             RectangleF r = new RectangleF(Width - w - 1, y, w, h);
             using (GraphicsPath p = Theme.Round(r, h / 2 - 0.1f))
             {
-                using (Brush b = new SolidBrush(Checked ? Theme.Live : Theme.Quiet)) g.FillPath(b, p);
+                using (Brush b = new SolidBrush(!Enabled ? Theme.Surface : Checked ? Theme.Live : Theme.Quiet)) g.FillPath(b, p);
                 if (Focused && ShowFocusCues) using (Pen pen = new Pen(Theme.Text, 1.5f)) g.DrawPath(pen, p);
             }
-            using (Brush b = new SolidBrush(Theme.Text))
+            using (Brush b = new SolidBrush(Enabled ? Theme.Text : Theme.Quiet))
                 g.FillEllipse(b, Checked ? r.Right - inset - knob : r.X + inset, y + inset, knob, knob);
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, (int)(Width - w), Height), Theme.Text,
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, (int)(Width - w), Height), Enabled ? Theme.Text : Theme.Mix(Theme.Quiet, Theme.Dim, 0.4f),
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         }
     }

@@ -64,12 +64,17 @@ namespace OpenMic
         readonly FlatButton record = new FlatButton("Record a test", false);
         readonly StatsBar stats = new StatsBar("Connection", "Ping", "Buffer", "Lost", "Wi-Fi signal", "Phone battery");
         readonly LevelRing ring = new LevelRing();
-        readonly LinkLabel forget = new LinkLabel();
+        readonly IconButton gear = new IconButton(IconButton.Gear, "Settings");
+        readonly SettingsPage page;
+        readonly System.Threading.EventWaitHandle showRequest; // set when the program is started a second time
+        bool startHidden, exiting;
         readonly NotifyIcon tray = new NotifyIcon();
         readonly System.Windows.Forms.Timer fast = new System.Windows.Forms.Timer(), slow = new System.Windows.Forms.Timer();
 
-        public MainForm(Settings settings, Receiver receiver, UsbLink usb)
+        public MainForm(Settings settings, Receiver receiver, UsbLink usb, System.Threading.EventWaitHandle showRequest, bool startHidden)
         {
+            this.showRequest = showRequest;
+            this.startHidden = startHidden;
             this.settings = settings;
             this.receiver = receiver;
             this.usb = usb;
@@ -130,15 +135,14 @@ namespace OpenMic
             usbText.Links.Clear();
             usbText.LinkClicked += delegate { Process.Start(AdbUrl); };
 
-            forget.Text = "Forget paired phones";
-            forget.LinkColor = Theme.Dim;
-            forget.ActiveLinkColor = Theme.Live;
-            forget.LinkBehavior = LinkBehavior.HoverUnderline;
-            forget.TextAlign = ContentAlignment.BottomLeft;
-            forget.LinkClicked += delegate { ForgetPhones(); };
+            page = new SettingsPage(settings, S, status.Font);
+            page.Closed += delegate { page.Visible = false; gear.Focus(); };
+            page.ForgetPhones += delegate { ForgetPhones(); };
+            page.ResetVoice += delegate { ResetVoice(); };
+            gear.Click += delegate { page.Open(); };
 
-            Controls.AddRange(new Control[] { ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
-                eqLabel, eq, denoise, lowCut, evenOut, softenS, usbToggle, usbText, listen, record, stats, forget });
+            Controls.AddRange(new Control[] { page, gear, ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
+                eqLabel, eq, denoise, lowCut, evenOut, softenS, usbToggle, usbText, listen, record, stats });
 
             gain.Value = settings.GainDb;
             gate.Value = settings.GateDb;
@@ -157,7 +161,7 @@ namespace OpenMic
             ContextMenuStrip menu = new ContextMenuStrip();
             menu.ShowImageMargin = false;
             menu.Items.Add("Open", null, delegate { Restore(); });
-            menu.Items.Add("Exit", null, delegate { Close(); });
+            menu.Items.Add("Exit", null, delegate { exiting = true; Close(); });
             foreach (ToolStripItem item in menu.Items) item.ForeColor = Theme.Text;
             menu.BackColor = Theme.Surface;
             menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenu());
@@ -167,7 +171,7 @@ namespace OpenMic
             UpdateStatus();
             Arrange();
             fast.Interval = 33;
-            fast.Tick += delegate { UpdateStatus(); };
+            fast.Tick += delegate { if (showRequest.WaitOne(0)) Restore(); UpdateStatus(); };
             fast.Start();
             slow.Interval = 3000;
             slow.Tick += delegate { if (!devices.DroppedDown) RefreshDevices(); settings.Save(); };
@@ -260,12 +264,12 @@ namespace OpenMic
 
             y = Math.Max(columns, y + S(36)) + S(24);
             stats.SetBounds(left, y, right + width - left, S(70));
-            y += S(70 + 14);
-            forget.SetBounds(left, y, width, S(20));
-            int height = y + S(20 + 16);
+            int height = y + S(70 + 24);
+            gear.SetBounds(S(20), S(20), S(36), S(36));
 
             Size wanted = new Size(right + width + margin, height);
             if (ClientSize != wanted) ClientSize = wanted;
+            page.SetBounds(0, 0, wanted.Width, wanted.Height);
         }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -516,7 +520,7 @@ namespace OpenMic
             if (pending != null)
             {
                 Set(pairText, "\"" + pending + "\" wants to connect");
-                if (!showPair) { pairPanel.Visible = showPair = true; Restore(); }
+                if (!showPair) { pairPanel.Visible = showPair = true; page.Visible = false; Restore(); }
             }
             else if (showPair) pairPanel.Visible = showPair = false;
 
@@ -643,7 +647,44 @@ namespace OpenMic
             settings.Save();
         }
 
+        void ResetVoice()
+        {
+            if (MessageBox.Show(this, "Set gain, noise gate, EQ and the voice switches back to normal?", "OpenMic",
+                MessageBoxButtons.OKCancel) != DialogResult.OK) return;
+            Settings normal = new Settings();
+            gain.Value = normal.GainDb;
+            gate.Value = normal.GateDb;
+            eq.SelectedIndex = normal.Eq;
+            lowCut.Checked = normal.LowCut;
+            evenOut.Checked = normal.EvenOut;
+            softenS.Checked = normal.SoftenS;
+            denoise.Checked = normal.Denoise;
+            settings.Save();
+        }
+
         // ---- Window ------------------------------------------------------
+
+        /// <summary>Keeps the window from appearing when Windows starts OpenMic into the tray.</summary>
+        protected override void SetVisibleCore(bool value)
+        {
+            if (startHidden)
+            {
+                startHidden = false;
+                if (!IsHandleCreated) CreateHandle();
+                value = false;
+            }
+            base.SetVisibleCore(value);
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e)
+        {
+            if (settings.CloseToTray && !exiting && e.CloseReason == CloseReason.UserClosing)
+            {
+                e.Cancel = true;
+                Hide();
+            }
+            base.OnFormClosing(e);
+        }
 
         void Restore()
         {

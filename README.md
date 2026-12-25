@@ -64,8 +64,14 @@ USB debugging gives a computer you approve wide access to the phone. Turn it off
 | Cut low rumble | Removes sound below about 90 Hz, such as desk bumps and fans. |
 | Even out loudness | Brings quiet and loud speech closer together. |
 | Record a test | Records up to 15 seconds as other apps hear it. Click again to play it back. |
+| Run at startup | Starts OpenMic when you sign in to Windows. |
+| Start minimized to tray | With *Run at startup* on: starts in the tray, next to the clock, without opening the window. |
+| Close button minimizes to tray | Keeps OpenMic running when you close the window. Right-click the tray icon to exit. |
 | Keep screen on (phone) | Keeps the screen on while connected, which can make Wi-Fi delay shorter. The first time, it also asks Android not to stop OpenMic to save battery. |
 | Reduce background noise (phone) | The phone's own noise reduction. Turning it off sounds more natural and may shorten the delay. |
+
+The startup and tray settings are behind the gear, together with the version number and buttons to forget paired phones
+and reset the voice settings.
 
 ## Delay
 
