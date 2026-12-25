@@ -139,7 +139,7 @@ namespace OpenMic
         readonly Func<float, int> scale;
         readonly LevelRing ring = new LevelRing();
         readonly OutputMeter meter = new OutputMeter();
-        readonly Label status = new Label(), detail = new Label(), heading = new Label(), warning = new Label();
+        readonly Label status = new Label(), heading = new Label(), warning = new Label();
         readonly Panel list = new Panel();
         readonly List<DeviceCard> cards = new List<DeviceCard>();
         readonly Font cardFont, smallFont;
@@ -161,15 +161,15 @@ namespace OpenMic
             ring.AccessibleName = "Mute copies";
             ring.CheckedChanged += delegate { sharer.Muted = ring.Checked; UpdateStatus(); };
             status.Font = statusFont;
-            status.TextAlign = detail.TextAlign = ContentAlignment.TopCenter;
-            detail.ForeColor = heading.ForeColor = Theme.Dim;
+            status.TextAlign = ContentAlignment.TopCenter;
+            heading.ForeColor = Theme.Dim;
             heading.Text = "Also play on";
             warning.ForeColor = Theme.Warn;
             warning.Text = "Choose headphones or speakers as the Windows output first";
             warning.Visible = false;
             list.AutoScroll = true;
             list.HandleCreated += delegate { SetWindowTheme(list.Handle, "DarkMode_Explorer", null); };
-            Controls.AddRange(new Control[] { ring, status, detail, heading, warning, list });
+            Controls.AddRange(new Control[] { ring, status, heading, warning, list });
         }
 
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr window, string app, string ids);
@@ -179,7 +179,6 @@ namespace OpenMic
         {
             ring.Bounds = ringPlace;
             status.Bounds = statusPlace;
-            detail.SetBounds(statusPlace.X, statusPlace.Bottom + S(4), statusPlace.Width, S(44));
         }
 
         /// <summary>Lists what is plugged in now. The phone always comes first.</summary>
@@ -189,8 +188,6 @@ namespace OpenMic
             mainId = main == null ? null : main.Id;
             mainUsable = main != null && !main.IsCable;
             phoneReady = phoneCanPlay;
-            string text = main == null ? "No Windows output" : main.Name;
-            if (detail.Text != text) detail.Text = text;
 
             List<AudioDevice> wanted = present.FindAll(delegate(AudioDevice d) { return d.Id != mainId; });
             string next = "";
