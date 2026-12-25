@@ -14,15 +14,25 @@ namespace OpenMic
     public sealed class MainForm : Form
     {
         const string CableUrl = "https://vb-audio.com/Cable/";
+        const string AdbUrl = "https://developer.android.com/tools/releases/platform-tools";
 
         readonly Settings settings;
         readonly Receiver receiver;
+        readonly UsbLink usb;
+        readonly VoiceChain voice = new VoiceChain();
         AudioOutput output;
-        string deviceSignature = "";
+
+        // "Hear yourself": a copy of the finished audio, played on the normal speakers.
+        AudioOutput monitor;
+        readonly JitterBuffer monitorAudio = new JitterBuffer();
+        readonly byte[] monitorFrame = new byte[JitterBuffer.FrameSamples * 2];
+        int monitorFill;
+        uint monitorSequence;
+        volatile bool monitorTap;
+        string deviceSignature; // null until the first look
         bool updatingDevices;
 
         // Shared with the audio thread.
-        volatile float gain = 1f;
         volatile bool muted;
         volatile float peak;
 
@@ -30,25 +40,30 @@ namespace OpenMic
         bool showPair, showCable;
         readonly float scale;
         readonly Label status = new Label(), detail = new Label(), hint = new Label();
-        readonly Label deviceLabel = new Label(), volumeLabel = new Label(), pairText = new Label();
+        readonly Label deviceLabel = new Label(), gainLabel = new Label(), gateLabel = new Label(), pairText = new Label();
         readonly Panel pairPanel = new Panel();
         readonly FlatButton allow = new FlatButton("Allow", true), block = new FlatButton("Block", false);
         readonly FlatButton getCable = new FlatButton("Get VB-CABLE (free)", true);
         readonly DarkList devices = new DarkList();
-        readonly Slider volume = new Slider();
+        readonly Slider gain = new Slider(-12, 30, 0), gate = new Slider(VoiceChain.GateOff, -20, VoiceChain.GateOff);
+        readonly Toggle lowCut = new Toggle("Cut low rumble"), evenOut = new Toggle("Even out loudness"), usbToggle = new Toggle("USB cable");
+        readonly LinkLabel usbText = new LinkLabel();
+        readonly FlatButton listen = new FlatButton("Hear yourself", false);
+        readonly StatsBar stats = new StatsBar("Connection", "Ping", "Buffer", "Lost", "Wi-Fi signal", "Phone battery");
         readonly LevelRing ring = new LevelRing();
         readonly LinkLabel forget = new LinkLabel();
         readonly NotifyIcon tray = new NotifyIcon();
         readonly System.Windows.Forms.Timer fast = new System.Windows.Forms.Timer(), slow = new System.Windows.Forms.Timer();
 
-        public MainForm(Settings settings, Receiver receiver)
+        public MainForm(Settings settings, Receiver receiver, UsbLink usb)
         {
             this.settings = settings;
             this.receiver = receiver;
+            this.usb = usb;
             using (Graphics g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
 
             Text = "OpenMic";
-            Icon = DrawIcon();
+            Icon = LoadIcon(Size.Empty);
             Font = Pixels("Segoe UI", 14);
             BackColor = Theme.Back;
             ForeColor = Theme.Text;
@@ -61,7 +76,7 @@ namespace OpenMic
             ring.CheckedChanged += delegate { muted = ring.Checked; UpdateStatus(); };
             status.Font = Pixels("Segoe UI Semibold", 22);
             status.TextAlign = detail.TextAlign = ContentAlignment.TopCenter;
-            detail.ForeColor = deviceLabel.ForeColor = volumeLabel.ForeColor = Theme.Dim;
+            detail.ForeColor = deviceLabel.ForeColor = gainLabel.ForeColor = gateLabel.ForeColor = Theme.Dim;
 
             pairPanel.BackColor = Theme.Surface;
             pairPanel.Visible = false;
@@ -69,14 +84,29 @@ namespace OpenMic
             block.Click += delegate { Answer(false); };
             pairPanel.Controls.AddRange(new Control[] { pairText, allow, block });
 
-            deviceLabel.Text = "Send the phone's audio to";
+            deviceLabel.Text = "Output";
             devices.AccessibleName = "Audio device";
             devices.ItemHeight = S(32);
             devices.SelectedIndexChanged += delegate { if (!updatingDevices) DeviceChosen(); };
             getCable.Visible = false;
             getCable.Click += delegate { Process.Start(CableUrl); };
-            volume.AccessibleName = "Volume";
-            volume.ValueChanged += delegate { SetVolume(volume.Value); };
+
+            gain.AccessibleName = "Gain";
+            gain.ValueChanged += delegate { settings.GainDb = gain.Value; ApplyVoice(); };
+            gate.AccessibleName = "Noise gate";
+            gate.ValueChanged += delegate { settings.GateDb = gate.Value; ApplyVoice(); };
+            lowCut.CheckedChanged += delegate { settings.LowCut = lowCut.Checked; ApplyVoice(); };
+            evenOut.CheckedChanged += delegate { settings.EvenOut = evenOut.Checked; ApplyVoice(); };
+            listen.Click += delegate { ToggleMonitor(); };
+            stats.ValueFont = Pixels("Segoe UI Semibold", 17);
+            stats.Font = Pixels("Segoe UI", 12);
+
+            usbToggle.CheckedChanged += delegate { settings.Usb = usb.Enabled = usbToggle.Checked; settings.Save(); UpdateStatus(); };
+            usbText.ForeColor = Theme.Dim;
+            usbText.LinkColor = Theme.Live;
+            usbText.ActiveLinkColor = Theme.Text;
+            usbText.Links.Clear();
+            usbText.LinkClicked += delegate { Process.Start(AdbUrl); };
 
             forget.Text = "Forget paired phones";
             forget.LinkColor = Theme.Dim;
@@ -85,12 +115,17 @@ namespace OpenMic
             forget.TextAlign = ContentAlignment.BottomLeft;
             forget.LinkClicked += delegate { ForgetPhones(); };
 
-            Controls.AddRange(new Control[] { ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, volumeLabel, volume, forget });
+            Controls.AddRange(new Control[] { ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
+                lowCut, evenOut, usbToggle, usbText, listen, stats, forget });
 
-            volume.Value = settings.VolumePercent;
-            SetVolume(settings.VolumePercent);
+            gain.Value = settings.GainDb;
+            gate.Value = settings.GateDb;
+            lowCut.Checked = settings.LowCut;
+            evenOut.Checked = settings.EvenOut;
+            usbToggle.Checked = settings.Usb;
+            ApplyVoice();
 
-            tray.Icon = Icon;
+            tray.Icon = LoadIcon(SystemInformation.SmallIconSize);
             tray.Text = "OpenMic";
             tray.Visible = true;
             tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Restore(); };
@@ -110,7 +145,7 @@ namespace OpenMic
             fast.Tick += delegate { UpdateStatus(); };
             fast.Start();
             slow.Interval = 3000;
-            slow.Tick += delegate { if (!devices.DroppedDown) RefreshDevices(); };
+            slow.Tick += delegate { if (!devices.DroppedDown) RefreshDevices(); settings.Save(); };
             slow.Start();
         }
 
@@ -124,10 +159,10 @@ namespace OpenMic
             return TextRenderer.MeasureText(l.Text, l.Font, new Size(width, 0), TextFormatFlags.WordBreak).Height + 2;
         }
 
-        /// <summary>Ring and status on the left, controls on the right. The window only grows if the right side needs it.</summary>
+        /// <summary>Ring and status on the left, controls on the right, connection figures along the bottom.</summary>
         void Arrange()
         {
-            int margin = S(28), leftWidth = S(290), left = margin, right = left + leftWidth + S(36), width = S(370), h;
+            int margin = S(28), leftWidth = S(290), left = margin, right = left + leftWidth + S(36), width = S(400), h;
 
             // Right column
             int y = margin;
@@ -145,31 +180,55 @@ namespace OpenMic
             deviceLabel.SetBounds(right, y, width, S(22));
             y += S(26);
             devices.SetBounds(right, y, width, devices.Height);
-            y += devices.Height + S(10);
-            h = TextHeight(hint, width);
-            hint.SetBounds(right, y, width, h);
-            y += h + S(12);
+            y += devices.Height + S(12);
+            hint.Visible = hint.Text != "";
+            if (hint.Text != "")
+            {
+                h = TextHeight(hint, width);
+                hint.SetBounds(right, y, width, h);
+                y += h + S(10);
+            }
             if (showCable)
             {
                 getCable.SetBounds(right, y, S(180), S(34));
                 y += S(46);
             }
-            y += S(14);
-            volumeLabel.SetBounds(right, y, width, S(22));
-            y += S(26);
-            volume.SetBounds(right, y, width, S(28));
-            y += S(28 + 24);
-            int height = Math.Max(S(400), y + S(22) + margin);
-            forget.SetBounds(right, height - margin - S(22), width, S(22));
+            y += S(10);
 
-            // Left column, centred vertically
-            int ringSize = S(250), statusHeight = TextHeight(status, leftWidth), detailHeight = TextHeight(detail, leftWidth);
-            y = (height - ringSize - S(8) - statusHeight - S(4) - detailHeight) / 2;
+            gainLabel.SetBounds(right, y, width, S(22));
+            y += S(22);
+            gain.SetBounds(right, y, width, S(30));
+            y += S(38);
+            gateLabel.SetBounds(right, y, width, S(22));
+            y += S(22);
+            gate.SetBounds(right, y, width, S(30));
+            y += S(40);
+            foreach (Toggle t in new Toggle[] { lowCut, evenOut, usbToggle })
+            {
+                t.SetBounds(right, y, width, S(30));
+                y += S(34);
+            }
+            h = TextHeight(usbText, width);
+            usbText.SetBounds(right, y, width, h);
+            y += h;
+            int columns = y;
+
+            // Left column, centred beside the right one
+            int ringSize = S(270), statusHeight = TextHeight(status, leftWidth), detailHeight = TextHeight(detail, leftWidth);
+            y = margin + Math.Max(0, (columns - margin - ringSize - S(8) - statusHeight - S(4) - detailHeight - S(18 + 36)) / 2);
             ring.SetBounds(left + (leftWidth - ringSize) / 2, y, ringSize, ringSize);
             y += ringSize + S(8);
             status.SetBounds(left, y, leftWidth, statusHeight);
             y += statusHeight + S(4);
             detail.SetBounds(left, y, leftWidth, detailHeight);
+            y += detailHeight + S(18);
+            listen.SetBounds(left + (leftWidth - S(150)) / 2, y, S(150), S(36));
+
+            y = Math.Max(columns, y + S(36)) + S(24);
+            stats.SetBounds(left, y, right + width - left, S(70));
+            y += S(70 + 14);
+            forget.SetBounds(left, y, width, S(20));
+            int height = y + S(20 + 16);
 
             Size wanted = new Size(right + width + margin, height);
             if (ClientSize != wanted) ClientSize = wanted;
@@ -203,18 +262,73 @@ namespace OpenMic
         void FillAudio(float[] buffer, int count)
         {
             receiver.Jitter.Read(buffer, count);
-            float g = muted ? 0f : gain, max = 0f;
+            voice.Process(buffer, count);
+            float max = 0f;
             for (int i = 0; i < count; i++)
             {
-                buffer[i] *= g;
-                float a = Math.Abs(buffer[i]);
-                if (a > max) max = a;
+                if (muted) buffer[i] = 0f;
+                max = Math.Max(max, Math.Abs(buffer[i]));
             }
             if (max > peak) peak = max;
+            if (monitorTap) CopyToMonitor(buffer, count);
+        }
+
+        void CopyToMonitor(float[] buffer, int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                short v = (short)(buffer[i] * 32767f); // the limiter keeps this in range
+                monitorFrame[monitorFill++] = (byte)v;
+                monitorFrame[monitorFill++] = (byte)(v >> 8);
+                if (monitorFill < monitorFrame.Length) continue;
+                monitorFill = 0;
+                monitorAudio.Put(monitorSequence++, monitorFrame, 0);
+            }
+        }
+
+        void ToggleMonitor()
+        {
+            if (monitor != null) { StopMonitor(); return; }
+            AudioDevice speakers = Wasapi.DefaultOutput();
+            string problem = null;
+            if (speakers == null) problem = "Windows has no speakers or headphones to play on.";
+            else if (speakers.Name.StartsWith("CABLE"))
+                problem = "Windows is using VB-CABLE as its speakers. Choose your headphones as the Windows output first.";
+            if (problem != null) { MessageBox.Show(this, problem, "Hear yourself"); return; }
+
+            if (output == null) monitor = new AudioOutput(speakers.Id, FillAudio); // nothing else is pulling audio
+            else
+            {
+                monitorAudio.Reset();
+                monitorTap = true;
+                monitor = new AudioOutput(speakers.Id, monitorAudio.Read);
+            }
+            listen.Text = "Stop listening";
+        }
+
+        void StopMonitor()
+        {
+            if (monitor == null) return;
+            monitorTap = false;
+            monitor.Dispose();
+            monitor = null;
+            listen.Text = "Hear yourself";
+        }
+
+        void ApplyVoice()
+        {
+            voice.GainDb = gain.Value;
+            voice.GateDb = gate.Value;
+            voice.LowCut = lowCut.Checked;
+            voice.EvenOut = evenOut.Checked;
+            gainLabel.Text = "Gain: " + (gain.Value > 0 ? "+" : "") + gain.Value + " dB";
+            gateLabel.Text = gate.Value == VoiceChain.GateOff ? "Noise gate: off"
+                : "Noise gate: " + gate.Value + " dB";
         }
 
         void OpenOutput()
         {
+            StopMonitor(); // it depends on which output is pulling the audio
             if (output != null) { output.Dispose(); output = null; }
             AudioDevice d = devices.SelectedItem as AudioDevice;
             if (d != null) output = new AudioOutput(d.Id, FillAudio);
@@ -222,17 +336,16 @@ namespace OpenMic
 
         // ---- Devices -----------------------------------------------------
 
-        /// <summary>The microphone that other apps should select, or null if this is not VB-CABLE.</summary>
-        static string MicrophoneFor(string outputName)
+        /// <summary>VB-CABLE's normal input, including the extra cables A to D. Not its 16-channel twin.</summary>
+        static bool IsCable(AudioDevice d)
         {
-            if (outputName.StartsWith("CABLE Input")) return outputName.Replace("CABLE Input", "CABLE Output");
-            return null;
+            return System.Text.RegularExpressions.Regex.IsMatch(d.Name, @"^CABLE(-[A-D])? Input\b");
         }
 
         void RefreshDevices()
         {
             List<AudioDevice> list;
-            try { list = Wasapi.List(Wasapi.Render); }
+            try { list = Wasapi.List(Wasapi.Render).FindAll(IsCable); }
             catch (COMException) { return; } // Windows audio service restarting
 
             string signature = "";
@@ -242,17 +355,15 @@ namespace OpenMic
 
             AudioDevice current = devices.SelectedItem as AudioDevice;
             string wanted = settings.DeviceId;
-            int select = -1, cable = -1;
+            int select = -1;
             updatingDevices = true;
             devices.Items.Clear();
             foreach (AudioDevice d in list)
             {
                 int i = devices.Items.Add(d);
                 if (d.Id == wanted) select = i;
-                if (d.Name.StartsWith("CABLE Input")) cable = i;
             }
-            // Only VB-CABLE is ever chosen automatically: anything else might be real speakers.
-            devices.SelectedIndex = select >= 0 ? select : cable;
+            devices.SelectedIndex = select >= 0 || list.Count == 0 ? select : 0;
             updatingDevices = false;
 
             AudioDevice now = devices.SelectedItem as AudioDevice;
@@ -272,16 +383,10 @@ namespace OpenMic
 
         void UpdateHint()
         {
-            AudioDevice d = devices.SelectedItem as AudioDevice;
-            string mic = d == null ? null : MicrophoneFor(d.Name);
-            bool haveCable = false;
-            foreach (object item in devices.Items) if (item.ToString().StartsWith("CABLE Input")) haveCable = true;
-
-            if (mic != null) hint.Text = "In Discord, games or OBS, choose this microphone:\n" + mic;
-            else if (d == null) hint.Text = "Install VB-CABLE to give Windows a virtual microphone. OpenMic selects it once it is installed.";
-            else hint.Text = "This is not VB-CABLE, so you may just hear yourself. Choose \"CABLE Input\" to use the phone as a microphone.";
-            hint.ForeColor = mic != null ? Theme.Text : Theme.Warn;
-            getCable.Visible = showCable = !haveCable && mic == null;
+            showCable = devices.Items.Count == 0;
+            hint.Text = showCable ? "No virtual microphone installed" : "";
+            hint.ForeColor = Theme.Warn;
+            getCable.Visible = showCable;
             Arrange();
         }
 
@@ -292,25 +397,92 @@ namespace OpenMic
             string phone = receiver.ConnectedPhone, pending = receiver.PendingPhone;
             string error = output == null ? null : output.Error;
 
-            string oldText = status.Text + detail.Text + pairText.Text;
+            string oldText = status.Text + detail.Text + pairText.Text + usbText.Text;
             bool oldPair = showPair;
-            Set(status, phone == null ? "Waiting for your phone" : muted ? "Muted" : "Live from " + phone);
-            if (error != null) Set(detail, "Audio device problem: " + error);
+            Set(status, phone == null ? "Waiting for phone" : muted ? "Muted" : "Live from " + phone);
+            if (error != null) Set(detail, "Output error: " + error);
             else if (phone != null)
-                Set(detail, "Buffer " + receiver.Jitter.DepthMs / 10 * 10 + " ms, " + receiver.Jitter.Lost + " packets lost");
-            else Set(detail, "Open OpenMic on your phone,\non the same Wi-Fi as this PC.\nThis PC: " + LocalAddresses());
+                Set(detail, "");
+            else Set(detail, LocalAddresses());
             Set(tray, phone != null ? "OpenMic: connected" : "OpenMic: waiting");
 
             if (pending != null)
             {
-                Set(pairText, "\"" + pending + "\" wants to be this PC's microphone. Allow it only if this is your phone.");
+                Set(pairText, "\"" + pending + "\" wants to connect");
                 if (!showPair) { pairPanel.Visible = showPair = true; Restore(); }
             }
             else if (showPair) pairPanel.Visible = showPair = false;
 
+            UpdateUsb();
+            UpdateStats(phone != null);
+            float input = voice.InputPeak;
+            voice.InputPeak = 0f;
+            inputLevel = Math.Max(VoiceChain.Decibels(input), inputLevel - 1.5f);
+            gate.Level = phone != null ? (float?)Math.Max(VoiceChain.GateOff, inputLevel) : VoiceChain.GateOff;
+            bool canListen = phone != null || monitor != null;
+            if (listen.Enabled != canListen) { listen.Enabled = canListen; listen.Invalidate(); }
+
             ring.Push(peak, phone != null);
             peak = 0f;
-            if (oldPair != showPair || oldText != status.Text + detail.Text + pairText.Text) Arrange();
+            if (oldPair != showPair || oldText != status.Text + detail.Text + pairText.Text + usbText.Text) Arrange();
+        }
+
+        float inputLevel = -100f;
+
+        void UpdateUsb()
+        {
+            string text, link = null;
+            switch (usb.Current)
+            {
+                case UsbLink.State.NoAdb: link = "Download"; text = "adb not found. " + link; break;
+                case UsbLink.State.NoPhone: text = "No phone with USB debugging found"; break;
+                case UsbLink.State.Unauthorized: text = "Accept the USB debugging prompt on your phone"; break;
+                case UsbLink.State.Failed: text = "adb is not responding"; break;
+                case UsbLink.State.Ready: text = receiver.OverUsb ? "Connected" : "Ready"; break;
+                default: text = usbToggle.Checked ? "Searching" : ""; break;
+            }
+            if (usbText.Text == text) return;
+            usbText.Text = text;
+            usbText.Links.Clear();
+            if (link != null) usbText.Links.Add(text.Length - link.Length, link.Length);
+        }
+
+        // Loss is shown for the last ten seconds: one sample a second, oldest first.
+        readonly Queue<long[]> history = new Queue<long[]>();
+        int statsAt;
+
+        void UpdateStats(bool connected)
+        {
+            if (!connected)
+            {
+                history.Clear();
+                for (int i = 0; i < 6; i++) stats.Set(i, null, false);
+                return;
+            }
+            if (history.Count > 0 && unchecked(Environment.TickCount - statsAt) < 1000) return;
+            statsAt = Environment.TickCount;
+
+            long[] now = new long[] { receiver.Packets, receiver.Jitter.Lost };
+            if (history.Count > 0 && now[0] < history.Peek()[0]) history.Clear(); // new session
+            history.Enqueue(now);
+            if (history.Count > 11) history.Dequeue();
+            long lost = now[1] - history.Peek()[1], total = now[0] - history.Peek()[0] + lost;
+            double percent = total > 0 ? 100.0 * lost / total : 0;
+
+            PhoneInfo info = receiver.Phone;
+            bool overUsb = receiver.OverUsb;
+            int depth = receiver.Jitter.DepthMs;
+            stats.Set(0, overUsb ? "USB" : info.SignalDbm != null ? "Wi-Fi" : "Network", false);
+            stats.Set(1, info.PingMs == null ? null : info.PingMs.Value.ToString(info.PingMs.Value < 10 ? "0.0" : "0") + " ms", info.PingMs > 50);
+            stats.Set(2, (depth + 2) / 5 * 5 + " ms", depth > 100);
+            stats.Set(3, percent.ToString("0.0") + "%", percent >= 1);
+            stats.Set(4, overUsb || info.SignalDbm == null ? null : SignalName(info.SignalDbm.Value), info.SignalDbm < -72);
+            stats.Set(5, info.BatteryPercent == null ? null : info.BatteryPercent + "%", info.BatteryPercent <= 15);
+        }
+
+        static string SignalName(int dbm)
+        {
+            return dbm >= -55 ? "Excellent" : dbm >= -65 ? "Good" : dbm >= -72 ? "Fair" : "Weak";
         }
 
         static void Set(Label l, string text) { if (l.Text != text) l.Text = text; }
@@ -354,13 +526,6 @@ namespace OpenMic
             settings.Save();
         }
 
-        void SetVolume(int percent)
-        {
-            gain = percent / 100f;
-            volumeLabel.Text = "Volume: " + percent + "%";
-            settings.VolumePercent = percent;
-        }
-
         // ---- Window ------------------------------------------------------
 
         void Restore()
@@ -381,24 +546,16 @@ namespace OpenMic
             fast.Stop();
             slow.Stop();
             tray.Visible = false;
+            StopMonitor();
             if (output != null) output.Dispose();
             settings.Save();
             base.OnFormClosed(e);
         }
 
-        static Icon DrawIcon()
+        static Icon LoadIcon(Size size)
         {
-            using (Bitmap b = new Bitmap(32, 32))
-            {
-                using (Graphics g = Graphics.FromImage(b))
-                using (Brush back = new SolidBrush(Theme.Live))
-                {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.FillEllipse(back, 0, 0, 31, 31);
-                    Theme.Mic(g, 15.5f, 16.5f, 1.15f, Theme.OnLive, Theme.Live, false);
-                }
-                return Icon.FromHandle(b.GetHicon());
-            }
+            using (System.IO.Stream ico = typeof(MainForm).Assembly.GetManifestResourceStream("app.ico"))
+                return size.IsEmpty ? new Icon(ico) : new Icon(ico, size);
         }
     }
 }

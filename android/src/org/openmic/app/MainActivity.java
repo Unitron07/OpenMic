@@ -7,7 +7,9 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -15,8 +17,11 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
@@ -29,13 +34,17 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.TreeMap;
 
 public final class MainActivity extends Activity {
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final Map<String, String> found = new TreeMap<>(); // address to name
+    private final Map<String, String> found = new TreeMap<>(Collections.reverseOrder()); // address to name; puts "usb" first
+    private final Map<String, Long> seen = new HashMap<>();
     private Discovery discovery;
+    private boolean wasLive;
 
     private LinearLayout pickView, liveView, pcList;
     private TextView searching, liveTitle, liveDetail;
@@ -58,12 +67,14 @@ public final class MainActivity extends Activity {
         pickView.addView(searching, spaced(8));
         pcList = column();
         pickView.addView(pcList, spaced(8));
-        Button manual = pill("Enter the PC's address", R.color.surface, R.color.text);
+        Button manual = pill("Add a PC by address", R.color.surface, R.color.text);
         manual.setOnClickListener(v -> askForAddress());
         pickView.addView(manual, spaced(16));
         Switch noise = new Switch(this);
         noise.setText("Reduce background noise");
         noise.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
+        noise.setTextColor(getColor(R.color.text));
+        styleSwitch(noise);
         noise.setMinHeight(dp(56));
         noise.setChecked(MicService.preferences(this).getBoolean("noise", true));
         noise.setOnCheckedChangeListener((v, on) -> MicService.preferences(this).edit().putBoolean("noise", on).apply());
@@ -109,9 +120,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
-        discovery = new Discovery((name, address) -> handler.post(() -> {
+        discovery = new Discovery(this, (name, address) -> handler.post(() -> {
+            seen.put(address, SystemClock.elapsedRealtime());
             if (!name.equals(found.put(address, name))) showPcs();
         }));
+        showPcs();
         handler.post(tick);
     }
 
@@ -133,33 +146,28 @@ public final class MainActivity extends Activity {
         boolean live = s != MicService.State.IDLE;
         pickView.setVisibility(live ? View.GONE : View.VISIBLE);
         liveView.setVisibility(live ? View.VISIBLE : View.GONE);
-        if (!live) return;
+        if (live != wasLive) {
+            wasLive = live;
+            if (!live) showPcs(); // a new PC may have been remembered
+        }
+        if (!live) {
+            long now = SystemClock.elapsedRealtime();
+            if (found.keySet().removeIf(address -> now - seen.get(address) > 7000)) showPcs();
+            return;
+        }
 
         String pc = MicService.pcName, title, detail;
         switch (s) {
             case STREAMING:
-                title = MicService.muted ? "Muted" : "Microphone is live";
-                detail = "Connected to " + pc + ". Tap the ring to " + (MicService.muted ? "unmute" : "mute") + ". You can turn the screen off.";
+                title = MicService.muted ? "Muted" : "Live";
+                detail = pc + (MicService.overUsb ? "  \u00b7  USB" : "")
+                        + (MicService.ping < 0 ? "" : "  \u00b7  " + Math.max(1, Math.round(MicService.ping)) + " ms");
                 break;
-            case WAITING_FOR_APPROVAL:
-                title = "Allow this phone on your PC";
-                detail = "Click Allow in the OpenMic window on " + pc + ".";
-                break;
-            case BLOCKED:
-                title = "Blocked by the PC";
-                detail = pc + " refused this phone. Press Stop, then try again if that was a mistake.";
-                break;
-            case BUSY:
-                title = "PC is busy";
-                detail = "Another phone is using " + pc + ". This phone will connect when it is free.";
-                break;
-            case MIC_ERROR:
-                title = "Microphone unavailable";
-                detail = "Another app may be using it. Press Stop, then try again.";
-                break;
-            default:
-                title = "Connecting to " + pc;
-                detail = "Check that OpenMic is open on the PC, that both are on the same network, and that Windows Firewall allows it.";
+            case WAITING_FOR_APPROVAL: title = "Waiting for approval"; detail = "Click Allow on " + pc; break;
+            case BLOCKED: title = "Blocked"; detail = pc + " refused this phone"; break;
+            case BUSY: title = "PC is busy"; detail = "Another phone is connected to " + pc; break;
+            case MIC_ERROR: title = "Microphone unavailable"; detail = "Another app may be using it"; break;
+            default: title = "Connecting"; detail = pc;
         }
         set(liveTitle, title);
         set(liveDetail, detail);
@@ -170,29 +178,58 @@ public final class MainActivity extends Activity {
 
     private void showPcs() {
         pcList.removeAllViews();
-        searching.setText(found.isEmpty()
-                ? "Looking for your PC. Open OpenMic on it and use the same Wi-Fi network."
-                : "Tap your PC to use this phone as its microphone.");
+        Map<String, String> known = KnownPcs.all(this);
         for (Map.Entry<String, String> e : found.entrySet()) {
-            Button b = pill(e.getValue() + "\n" + e.getKey(), R.color.live, R.color.on_live);
-            b.setOnClickListener(v -> connect(e.getValue(), e.getKey()));
-            pcList.addView(b, spaced(8));
+            boolean cable = e.getKey().equals(Link.USB);
+            addPc(e.getValue(), e.getKey(), cable ? "USB" : null, R.color.live, R.color.on_live, known.containsKey(e.getKey()));
         }
+        boolean waiting = false;
+        for (Map.Entry<String, String> e : known.entrySet()) {
+            // Also skips a PC that was found by name at a new address.
+            if (found.containsKey(e.getKey()) || foundOnNetwork(e.getValue())) continue;
+            addPc(e.getValue(), e.getKey(), "Offline", R.color.raised, R.color.text, true);
+            waiting = true;
+        }
+        searching.setText("Searching\u2026");
+        searching.setVisibility(found.isEmpty() && !waiting ? View.VISIBLE : View.GONE);
+    }
+
+    private boolean foundOnNetwork(String name) {
+        for (Map.Entry<String, String> e : found.entrySet())
+            if (!e.getKey().equals(Link.USB) && e.getValue().equals(name)) return true;
+        return false;
+    }
+
+    private void addPc(String name, String address, String note, int fill, int ink, boolean known) {
+        String second = address.equals(Link.USB) ? note : note == null ? address : address + "  \u00b7  " + note;
+        SpannableString label = new SpannableString(name + "\n" + second);
+        label.setSpan(new RelativeSizeSpan(1.15f), 0, name.length(), 0);
+        label.setSpan(new RelativeSizeSpan(0.82f), name.length(), label.length(), 0);
+        Button b = pill(label, fill, ink);
+        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        b.setPadding(dp(24), dp(16), dp(24), dp(16));
+        b.setOnClickListener(v -> connect(name, address));
+        if (known) b.setOnLongClickListener(v -> {
+            new AlertDialog.Builder(this)
+                    .setMessage("Remove " + name + " from this list?")
+                    .setPositiveButton("Remove", (d, w) -> { KnownPcs.forget(this, address); showPcs(); })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return true;
+        });
+        pcList.addView(b, spaced(10));
     }
 
     private void askForAddress() {
         EditText input = new EditText(this);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setHint("192.168.1.20");
-        input.setText(MicService.preferences(this).getString("address", ""));
         new AlertDialog.Builder(this)
                 .setTitle("PC address")
-                .setMessage("The address is shown in the OpenMic window on your PC.")
                 .setView(input)
                 .setPositiveButton("Connect", (d, w) -> {
                     String address = input.getText().toString().trim();
                     if (address.isEmpty()) return;
-                    MicService.preferences(this).edit().putString("address", address).apply();
                     connect(address, address);
                 })
                 .setNegativeButton("Cancel", null)
@@ -242,7 +279,7 @@ public final class MainActivity extends Activity {
         return t;
     }
 
-    private Button pill(String label, int fill, int ink) {
+    private Button pill(CharSequence label, int fill, int ink) {
         Button b = new Button(this);
         b.setText(label);
         b.setAllCaps(false);
@@ -257,6 +294,27 @@ public final class MainActivity extends Activity {
         b.setMinHeight(dp(56));
         b.setPadding(dp(16), dp(10), dp(16), dp(10));
         return b;
+    }
+
+    /** The system's own switch is almost invisible on a dark background on some phones. */
+    private void styleSwitch(Switch s) {
+        StateListDrawable track = new StateListDrawable();
+        track.addState(new int[] {android.R.attr.state_checked}, pillShape(R.color.live, 0));
+        track.addState(new int[0], pillShape(R.color.quiet, 0));
+        s.setTrackDrawable(track);
+        s.setTrackTintList(null);
+        s.setThumbDrawable(new InsetDrawable(pillShape(R.color.text, dp(24)), dp(4)));
+        s.setThumbTintList(null);
+        s.setShowText(false);
+        s.setSwitchMinWidth(dp(56));
+    }
+
+    private GradientDrawable pillShape(int color, int size) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(getColor(color));
+        d.setCornerRadius(dp(16));
+        if (size > 0) d.setSize(size, size);
+        return d;
     }
 
     private LinearLayout.LayoutParams spaced(int top) {

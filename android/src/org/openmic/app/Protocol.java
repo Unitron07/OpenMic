@@ -7,10 +7,10 @@ import java.nio.charset.StandardCharsets;
 final class Protocol {
     static final int PORT = 48123;
     static final int SAMPLE_RATE = 48000;
-    static final int FRAME_SAMPLES = 480; // 10 ms
+    static final int FRAME_SAMPLES = 240; // 5 ms
     static final int HEADER = 6, SESSION = 8;
 
-    static final byte DISCOVER = 1, ANNOUNCE = 2, HELLO = 3, STATUS = 4, AUDIO = 5, BYE = 6;
+    static final byte DISCOVER = 1, ANNOUNCE = 2, HELLO = 3, STATUS = 4, AUDIO = 5, BYE = 6, INFO = 7;
     static final byte PENDING = 0, ACCEPTED = 1, DENIED = 2, BUSY = 3;
 
     private Protocol() {}

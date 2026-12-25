@@ -9,11 +9,11 @@ namespace OpenMic
     /// </summary>
     public sealed class JitterBuffer
     {
-        public const int FrameSamples = 480; // 10 ms at 48 kHz
-        const int Slots = 128;
-        const int MinTarget = 3, MaxTarget = 20;
+        public const int FrameSamples = 240; // 5 ms at 48 kHz
+        const int Slots = 256;
+        const int MinTarget = 2, StartTarget = 4, MaxTarget = 40;
         const int DeclickSamples = 96;
-        const int FramesBeforeShrink = 3000; // 30 s without a dropout
+        const int ShrinkWindow = 1600; // 8 s
 
         readonly object gate = new object();
         readonly short[][] slotData = new short[Slots][];
@@ -21,13 +21,13 @@ namespace OpenMic
 
         bool started, playing;
         long next, highest;
-        int target = MinTarget, misses, goodFrames;
+        int target = StartTarget, misses, goodFrames, late, spare = int.MaxValue;
 
         readonly float[] frame = new float[FrameSamples];
         int framePos = FrameSamples;
         float lastSample;
         float h0, h1, h2, h3;
-        double phase, smoothDepth = MinTarget;
+        double phase, smoothDepth = StartTarget;
 
         public long Lost { get; private set; }
         public long Underruns { get; private set; }
@@ -38,17 +38,18 @@ namespace OpenMic
         }
 
         /// <summary>Audio currently waiting to be played, in milliseconds.</summary>
-        public int DepthMs { get { lock (gate) return (int)(smoothDepth * 10); } }
+        public int DepthMs { get { lock (gate) return (int)(smoothDepth * FrameSamples / 48); } }
 
         public void Reset()
         {
             lock (gate)
             {
                 started = playing = false;
-                target = MinTarget;
-                misses = goodFrames = 0;
+                target = StartTarget;
+                misses = goodFrames = late = 0;
+                spare = int.MaxValue;
                 Lost = Underruns = 0;
-                smoothDepth = MinTarget;
+                smoothDepth = StartTarget;
                 for (int i = 0; i < Slots; i++) slotSeq[i] = -1;
             }
         }
@@ -134,16 +135,21 @@ namespace OpenMic
                     return;
                 }
                 playing = true;
-                smoothDepth = highest - next + 1;
+                next = highest - target + 1; // whatever piled up before this would only be delay
+                smoothDepth = target;
+                late = 0;
                 misses = 1; // smooth the join from silence
             }
 
-            // A long stall delivers everything at once: jump ahead rather than stay late.
-            if (highest - next + 1 > target + 15)
+            // After a stall everything arrives at once. Small excess is worked off by playing slightly
+            // faster, but anything that stays above 10 ms for a fifth of a second is skipped.
+            late = highest - next + 1 > target + 2 ? late + 1 : 0;
+            if (late > 40 || highest - next + 1 > target + 20)
             {
                 next = highest - target + 1;
                 smoothDepth = target;
                 misses = Math.Max(misses, 1);
+                late = 0;
             }
 
             int s = (int)(next % Slots);
@@ -154,7 +160,15 @@ namespace OpenMic
                 if (misses > 0) Declick();
                 misses = 0;
                 next++;
-                if (++goodFrames >= FramesBeforeShrink) { goodFrames = 0; if (target > MinTarget) target--; }
+                // Shrink only if there was always at least one frame to spare, so a steady network
+                // gets a short delay and an unsteady one is not made to drop out again and again.
+                spare = (int)Math.Min(spare, highest - next + 1);
+                if (++goodFrames >= ShrinkWindow)
+                {
+                    if (spare >= 1 && target > MinTarget) target--;
+                    goodFrames = 0;
+                    spare = int.MaxValue;
+                }
                 return;
             }
 
@@ -163,7 +177,8 @@ namespace OpenMic
             {
                 Underruns++;
                 goodFrames = 0;
-                if (target < MaxTarget) target++;
+                spare = int.MaxValue;
+                target = Math.Min(MaxTarget, target + 2);
             }
 
             // Fill the gap with the previous frame mirrored and fading out. Mirroring keeps the join smooth.
@@ -172,7 +187,7 @@ namespace OpenMic
             float level = misses > 1 ? 0.5f : 1f;
             for (int i = 0; i < FrameSamples; i++) frame[i] *= level * (1f - 0.5f * i / FrameSamples);
             Declick();
-            if (misses > 6) playing = false;
+            if (misses > 12) playing = false;
         }
 
         /// <summary>Bridges a jump between the last sample played and the new frame.</summary>

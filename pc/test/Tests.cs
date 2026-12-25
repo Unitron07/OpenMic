@@ -17,6 +17,7 @@ namespace OpenMic
     static class Tests
     {
         const double Tone = 1000;
+        const int Frame = JitterBuffer.FrameSamples;
         static int failures;
 
         static int Main(string[] args)
@@ -28,7 +29,10 @@ namespace OpenMic
             DriftIsAbsorbed(0.9997);
             LossAndReordering();
             StallRecovers();
+            AdaptsToJitter();
             Protocol();
+            UsbProtocol();
+            Voice();
             if (args.Length == 2 && args[0] == "cable") Cable(args[1]);
             Console.WriteLine(failures == 0 ? "All tests passed." : failures + " check(s) FAILED.");
             return failures;
@@ -42,10 +46,10 @@ namespace OpenMic
 
         static byte[] ToneFrame(long seq)
         {
-            short[] s = new short[480];
-            for (int i = 0; i < 480; i++) s[i] = (short)(16000 * Math.Sin(2 * Math.PI * Tone * (seq * 480 + i) / 48000));
-            byte[] b = new byte[960];
-            Buffer.BlockCopy(s, 0, b, 0, 960);
+            short[] s = new short[Frame];
+            for (int i = 0; i < Frame; i++) s[i] = (short)(16000 * Math.Sin(2 * Math.PI * Tone * (seq * Frame + i) / 48000));
+            byte[] b = new byte[Frame * 2];
+            Buffer.BlockCopy(s, 0, b, 0, Frame * 2);
             return b;
         }
 
@@ -73,8 +77,8 @@ namespace OpenMic
         {
             JitterBuffer j = new JitterBuffer();
             List<float> heard = new List<float>();
-            float[] o = new float[480];
-            for (long s = 0; s < 1000; s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, 480); heard.AddRange(o); }
+            float[] o = new float[Frame];
+            for (long s = 0; s < 1000; s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, Frame); heard.AddRange(o); }
             Check(j.Lost == 0 && j.Underruns == 0, "clean stream: nothing lost");
             Check(Roughness(heard, 4800) < 0.012, "clean stream: no clicks (" + Roughness(heard, 4800).ToString("F4") + ")");
             Check(Math.Abs(Power(heard, 48000, 48000, Tone) - 0.488) < 0.02, "clean stream: level preserved");
@@ -83,13 +87,13 @@ namespace OpenMic
         static void DriftIsAbsorbed(double speed)
         {
             JitterBuffer j = new JitterBuffer();
-            float[] o = new float[480];
+            float[] o = new float[Frame];
             long sent = 0;
             int maxDepth = 0;
-            for (int t = 0; t < 60000; t++) // ten minutes
+            for (int t = 0; t < 60000; t++) // five minutes
             {
                 while (sent <= t * speed) { j.Put((uint)sent, ToneFrame(sent), 0); sent++; }
-                j.Read(o, 480);
+                j.Read(o, Frame);
                 if (t > 1000) maxDepth = Math.Max(maxDepth, j.DepthMs);
             }
             Check(j.Underruns <= 2 && maxDepth < 80, "clock drift x" + speed + ": " + j.Underruns + " dropouts, buffer at most " + maxDepth + " ms");
@@ -100,7 +104,7 @@ namespace OpenMic
             JitterBuffer j = new JitterBuffer();
             Random r = new Random(1);
             List<float> heard = new List<float>();
-            float[] o = new float[480];
+            float[] o = new float[Frame];
             int dropped = 0;
             for (long s = 0; s < 3000; s += 2)
             {
@@ -109,7 +113,7 @@ namespace OpenMic
                 {
                     long q = swap ? s + 1 - k : s + k;
                     if (s > 100 && r.Next(50) == 0) dropped++; else j.Put((uint)q, ToneFrame(q), 0);
-                    j.Read(o, 480);
+                    j.Read(o, Frame);
                     heard.AddRange(o);
                 }
             }
@@ -121,13 +125,37 @@ namespace OpenMic
         static void StallRecovers()
         {
             JitterBuffer j = new JitterBuffer();
-            float[] o = new float[480];
+            float[] o = new float[Frame];
             long s = 0;
-            for (; s < 200; s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, 480); }
-            for (int i = 0; i < 50; i++) j.Read(o, 480); // half a second of silence from the network
+            for (; s < 200; s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, Frame); }
+            for (int i = 0; i < 50; i++) j.Read(o, Frame); // half a second of silence from the network
             for (int i = 0; i < 50; i++, s++) j.Put((uint)s, ToneFrame(s), 0); // then all of it at once
-            for (int i = 0; i < 300; i++, s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, 480); }
+            for (int i = 0; i < 300; i++, s++) { j.Put((uint)s, ToneFrame(s), 0); j.Read(o, Frame); }
             Check(j.DepthMs < 100, "stall: delay returns to normal (" + j.DepthMs + " ms)");
+        }
+
+        static void AdaptsToJitter()
+        {
+            // Steady network: should settle at a short delay without dropouts.
+            JitterBuffer j = new JitterBuffer();
+            float[] o = new float[Frame * 2];
+            long s = 0;
+            for (int t = 0; t < 12000; t++) { j.Put((uint)s, ToneFrame(s), 0); s++; j.Put((uint)s, ToneFrame(s), 0); s++; j.Read(o, Frame * 2); }
+            Check(j.DepthMs <= 20 && j.Underruns == 0, "steady network: buffer " + j.DepthMs + " ms, " + j.Underruns + " dropouts");
+
+            // Unsteady: packets up to 25 ms late, now and then 45 ms. Two minutes, Windows reading 10 ms at a time.
+            j = new JitterBuffer();
+            Random r = new Random(2);
+            SortedDictionary<double, long> arrivals = new SortedDictionary<double, long>();
+            for (long q = 0; q < 24000; q++) arrivals[q * 5 + (r.Next(400) == 0 ? 45 : 25 * Math.Pow(r.NextDouble(), 3)) + q * 1e-9] = q;
+            long early = 0;
+            int step = 0;
+            foreach (KeyValuePair<double, long> a in arrivals)
+            {
+                while (step * 10 < a.Key) { j.Read(o, Frame * 2); step++; if (step == 3000) early = j.Underruns; }
+                j.Put((uint)a.Value, ToneFrame(a.Value), 0);
+            }
+            Check(j.Underruns - early <= 6 && j.DepthMs < 70, "unsteady network: buffer " + j.DepthMs + " ms, " + j.Underruns + " dropouts in 2 minutes");
         }
 
         // ---- Protocol ----------------------------------------------------
@@ -172,7 +200,7 @@ namespace OpenMic
                 byte[] found = Ask(a, Packet(1));
                 Check(found[5] == 2 && Encoding.UTF8.GetString(found, 6, found.Length - 6) == Environment.MachineName, "discovery returns the PC name");
                 Check(Ask(a, helloA)[6] == 0 && r.PendingPhone == "Phone A", "unknown phone has to be allowed first");
-                a.Send(Packet(5, new byte[8], BigEndian(1), new byte[960]), 978);
+                a.Send(Packet(5, new byte[8], BigEndian(1), new byte[Frame * 2]), 18 + Frame * 2);
                 Check(r.ConnectedPhone == null, "audio is ignored before pairing");
                 r.AnswerPending(true);
                 byte[] ok = Ask(a, helloA);
@@ -187,6 +215,9 @@ namespace OpenMic
                 Thread.Sleep(100);
                 Check(r.ConnectedPhone == "Phone A", "another device cannot end the session");
 
+                a.Send(Packet(5, session, BigEndian(1), new byte[Frame * 4]), 18 + Frame * 4);
+                Thread.Sleep(50);
+                Check(r.Packets == 2, "10 ms packets from version 1.0 still work");
                 a.Send(new byte[] { 1, 2, 3 }, 3);
                 a.Send(Packet(5, session, new byte[3]), 17);
                 Check(Ask(a, helloA)[6] == 1, "malformed packets are ignored");
@@ -194,6 +225,84 @@ namespace OpenMic
                 Thread.Sleep(100);
                 Check(r.ConnectedPhone == null, "goodbye ends the session");
             }
+        }
+
+        static byte[] AskUsb(NetworkStream s, byte[] p)
+        {
+            s.WriteByte((byte)(p.Length >> 8));
+            s.WriteByte((byte)p.Length);
+            s.Write(p, 0, p.Length);
+            if (p[5] >= 5) return null; // audio, goodbye and info get no answer
+            int n = s.ReadByte() << 8 | s.ReadByte();
+            byte[] answer = new byte[n];
+            for (int have = 0; have < n;) have += s.Read(answer, have, n - have);
+            return answer;
+        }
+
+        static void UsbProtocol()
+        {
+            const int port = 48998;
+            byte[] token = new byte[16];
+            Dictionary<string, string> trusted = new Dictionary<string, string>();
+            trusted[new string('0', 32)] = "Phone";
+            using (Receiver r = new Receiver(port, trusted))
+            {
+                TcpClient c = new TcpClient("127.0.0.1", port);
+                NetworkStream s = c.GetStream();
+                s.ReadTimeout = 2000;
+                Check(AskUsb(s, Packet(1))[5] == 2, "usb: discovery answers");
+                byte[] ok = AskUsb(s, Packet(3, token, Encoding.UTF8.GetBytes("Phone"))), session = new byte[8];
+                Check(ok[6] == 1 && r.OverUsb, "usb: phone connects");
+                Array.Copy(ok, 7, session, 0, 8);
+                for (uint i = 0; i < 5; i++) AskUsb(s, Packet(5, session, BigEndian(i), new byte[Frame * 2]));
+                AskUsb(s, Packet(7, session, new byte[] { 80, unchecked((byte)-60), 0, 25 }));
+                Thread.Sleep(100);
+                PhoneInfo info = r.Phone;
+                Check(r.Packets == 5 && info.BatteryPercent == 80 && info.SignalDbm == -60 && info.PingMs == 2.5f, "usb: audio and phone figures arrive");
+                c.Close();
+                Thread.Sleep(200);
+                Check(r.ConnectedPhone == null, "usb: unplugging ends the session at once");
+            }
+        }
+
+        // ---- Voice processing --------------------------------------------
+
+        /// <summary>Level in dB that a steady tone has after processing.</summary>
+        static double Through(VoiceChain v, double hz, double db, out double peak)
+        {
+            float[] x = new float[48000];
+            for (int i = 0; i < x.Length; i++) x[i] = (float)(VoiceChain.Linear((float)db) * Math.Sin(2 * Math.PI * hz * i / 48000));
+            v.Process(x, x.Length);
+            peak = 0;
+            foreach (float f in x) peak = Math.Max(peak, Math.Abs(f));
+            return VoiceChain.Decibels((float)Power(x, 24000, 24000, hz));
+        }
+
+        static void Voice()
+        {
+            double peak, a, b;
+            VoiceChain v = new VoiceChain();
+            Check(Math.Abs(Through(v, 1000, -20, out peak) + 20) < 0.1, "voice: unchanged with everything off");
+            v.GainDb = 12;
+            Check(Math.Abs(Through(v, 1000, -30, out peak) + 18) < 0.1, "voice: +12 dB gain is 12 dB");
+            v.GainDb = 30;
+            Through(v, 1000, -6, out peak);
+            Check(peak <= 0.892, "voice: limiter prevents clipping (peak " + peak.ToString("F3") + ")");
+
+            v = new VoiceChain();
+            v.LowCut = true;
+            a = Through(v, 40, -20, out peak); b = Through(v, 300, -20, out peak);
+            Check(a < -33 && b > -20.5, "voice: low cut removes 40 Hz (" + a.ToString("F0") + " dB) and keeps 300 Hz (" + b.ToString("F1") + " dB)");
+
+            v = new VoiceChain();
+            v.GateDb = -45;
+            a = Through(v, 1000, -55, out peak); b = Through(v, 1000, -30, out peak);
+            Check(a < -90 && b > -30.1, "voice: gate mutes noise and passes speech");
+
+            v = new VoiceChain();
+            v.EvenOut = true;
+            a = Through(v, 1000, -40, out peak); b = Through(v, 1000, -10, out peak);
+            Check(b - a < 22 && b > a, "voice: 30 dB between quiet and loud becomes " + (b - a).ToString("F0") + " dB");
         }
 
         // ---- Real devices ------------------------------------------------
@@ -262,7 +371,7 @@ namespace OpenMic
                 System.Diagnostics.Stopwatch w = System.Diagnostics.Stopwatch.StartNew();
                 for (long s = 0; run; s++)
                 {
-                    while (w.ElapsedMilliseconds < s * 10) Thread.Sleep(1);
+                    while (w.ElapsedMilliseconds < s * 5) Thread.Sleep(1);
                     j.Put((uint)s, ToneFrame(s), 0);
                 }
             });

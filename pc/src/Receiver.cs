@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -8,25 +9,46 @@ using System.Threading;
 
 namespace OpenMic
 {
+    /// <summary>What the phone last reported about itself. Null means unknown.</summary>
+    public sealed class PhoneInfo
+    {
+        public float? PingMs;
+        public int? SignalDbm, BatteryPercent;
+    }
+
     /// <summary>Network side: answers discovery, pairs phones and feeds audio to the jitter buffer. See docs/PROTOCOL.md.</summary>
     public sealed class Receiver : IDisposable
     {
         public const int DefaultPort = 48123;
         const int Header = 6, TokenSize = 16, SessionSize = 8;
-        const int AudioPacketSize = Header + SessionSize + 4 + JitterBuffer.FrameSamples * 2;
+        const int FrameBytes = JitterBuffer.FrameSamples * 2;
+        const int AudioPacketSize = Header + SessionSize + 4 + FrameBytes;
+        const int OldAudioPacketSize = AudioPacketSize + FrameBytes; // version 1.0 sent two frames at a time
         const int TimeoutMs = 3000;
 
-        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6;
+        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6, Info = 7;
         const byte Pending = 0, Accepted = 1, Denied = 2, Busy = 3;
 
+        /// <summary>Where packets come from and answers go: a UDP address, or a TCP connection over USB.</summary>
+        sealed class Peer
+        {
+            public IPEndPoint Address;
+            public TcpClient Usb;
+            public bool Same(Peer other) { return other != null && Usb == other.Usb && Address.Equals(other.Address); }
+        }
+
         readonly Socket socket;
+        TcpListener usbListener;
+        int usbClients;
         readonly Thread thread;
         readonly object gate = new object();
         readonly Dictionary<string, string> trusted;
         volatile bool closing;
 
         string activeToken, activeName;
-        IPEndPoint activeEnd;
+        Peer activeEnd;
+        PhoneInfo info = new PhoneInfo();
+        long packets;
         byte[] session;
         int lastHeard;
 
@@ -50,12 +72,31 @@ namespace OpenMic
             thread.Name = "Network";
             thread.Priority = ThreadPriority.AboveNormal;
             thread.Start();
+
+            // Only reachable from this PC. UsbLink connects it to the phone.
+            usbListener = new TcpListener(IPAddress.Loopback, port);
+            try { usbListener.Start(); }
+            catch (SocketException) { usbListener = null; return; }
+            Thread usb = new Thread(AcceptUsb);
+            usb.IsBackground = true;
+            usb.Name = "USB connections";
+            usb.Start();
         }
 
         public string ConnectedPhone
         {
             get { lock (gate) return Active() ? activeName : null; }
         }
+
+        public bool OverUsb
+        {
+            get { lock (gate) return Active() && activeEnd.Usb != null; }
+        }
+
+        public PhoneInfo Phone { get { lock (gate) return info; } }
+
+        /// <summary>Audio packets received in this session.</summary>
+        public long Packets { get { lock (gate) return packets; } }
 
         /// <summary>Name of an unknown phone that is asking to connect, or null.</summary>
         public string PendingPhone
@@ -86,7 +127,7 @@ namespace OpenMic
 
         static int Elapsed(int since) { return unchecked(Environment.TickCount - since); }
         bool Active() { return session != null && Elapsed(lastHeard) < TimeoutMs; }
-        void EndSession() { session = null; activeToken = null; activeEnd = null; Jitter.Reset(); }
+        void EndSession() { session = null; activeToken = null; activeEnd = null; info = new PhoneInfo(); packets = 0; Jitter.Reset(); }
 
         void Run()
         {
@@ -97,14 +138,77 @@ namespace OpenMic
                 try
                 {
                     int n = socket.ReceiveFrom(data, ref from);
-                    Handle(data, n, (IPEndPoint)from);
+                    Peer peer = new Peer();
+                    peer.Address = (IPEndPoint)from;
+                    Handle(data, n, peer);
                 }
                 catch (ObjectDisposedException) { return; }
                 catch (SocketException) { if (!closing) Thread.Sleep(5); }
             }
         }
 
-        void Handle(byte[] p, int n, IPEndPoint from)
+        void AcceptUsb()
+        {
+            while (!closing)
+            {
+                TcpClient client;
+                try { client = usbListener.AcceptTcpClient(); }
+                catch (SocketException) { if (closing) return; Thread.Sleep(50); continue; }
+                catch (InvalidOperationException) { return; }
+                if (Interlocked.Increment(ref usbClients) > 8) { Interlocked.Decrement(ref usbClients); client.Close(); continue; }
+                Thread t = new Thread(ReadUsb);
+                t.IsBackground = true;
+                t.Name = "USB phone";
+                t.Priority = ThreadPriority.AboveNormal;
+                t.Start(client);
+            }
+        }
+
+        /// <summary>TCP has no packet borders, so each packet is preceded by its length in two bytes.</summary>
+        void ReadUsb(object state)
+        {
+            TcpClient client = (TcpClient)state;
+            Peer peer = new Peer();
+            try
+            {
+                peer.Usb = client;
+                peer.Address = (IPEndPoint)client.Client.RemoteEndPoint;
+                client.NoDelay = true;
+                client.ReceiveTimeout = 5000;
+                client.SendTimeout = 1000;
+                Stream stream = client.GetStream();
+                byte[] data = new byte[2048];
+                while (!closing)
+                {
+                    if (!ReadFully(stream, data, 2)) break;
+                    int n = data[0] << 8 | data[1];
+                    if (n > data.Length || !ReadFully(stream, data, n)) break;
+                    Handle(data, n, peer);
+                }
+            }
+            catch (IOException) { } // unplugged
+            catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+            finally
+            {
+                lock (gate) if (activeEnd != null && activeEnd.Usb == client) EndSession();
+                client.Close();
+                Interlocked.Decrement(ref usbClients);
+            }
+        }
+
+        static bool ReadFully(Stream s, byte[] data, int count)
+        {
+            for (int have = 0; have < count;)
+            {
+                int n = s.Read(data, have, count - have);
+                if (n <= 0) return false;
+                have += n;
+            }
+            return true;
+        }
+
+        void Handle(byte[] p, int n, Peer from)
         {
             if (n < Header || p[0] != 'O' || p[1] != 'M' || p[2] != 'I' || p[3] != 'C' || p[4] != 1) return;
             switch (p[5])
@@ -116,14 +220,33 @@ namespace OpenMic
                     if (n > Header + TokenSize) HandleHello(p, n, from);
                     break;
                 case Audio:
-                    if (n != AudioPacketSize) return;
+                    if (n != AudioPacketSize && n != OldAudioPacketSize) return;
                     lock (gate)
                     {
                         if (!IsCurrent(p, from)) return;
                         lastHeard = Environment.TickCount;
                         int o = Header + SessionSize;
                         uint seq = (uint)(p[o] << 24 | p[o + 1] << 16 | p[o + 2] << 8 | p[o + 3]);
-                        Jitter.Put(seq, p, o + 4);
+                        if (n == AudioPacketSize) { packets++; Jitter.Put(seq, p, o + 4); }
+                        else
+                        {
+                            packets += 2;
+                            Jitter.Put(seq * 2, p, o + 4);
+                            Jitter.Put(seq * 2 + 1, p, o + 4 + FrameBytes);
+                        }
+                    }
+                    break;
+                case Info:
+                    if (n < Header + SessionSize + 4) return;
+                    lock (gate)
+                    {
+                        if (!IsCurrent(p, from)) return;
+                        int o = Header + SessionSize, ping = p[o + 2] << 8 | p[o + 3];
+                        PhoneInfo next = new PhoneInfo();
+                        if (p[o] <= 100) next.BatteryPercent = p[o];
+                        if ((sbyte)p[o + 1] < 0) next.SignalDbm = (sbyte)p[o + 1];
+                        if (ping != 0xFFFF) next.PingMs = ping / 10f;
+                        info = next;
                     }
                     break;
                 case Bye:
@@ -132,16 +255,17 @@ namespace OpenMic
             }
         }
 
-        bool IsCurrent(byte[] p, IPEndPoint from)
+        bool IsCurrent(byte[] p, Peer from)
         {
-            if (session == null || !from.Equals(activeEnd)) return false;
+            if (session == null || !from.Same(activeEnd)) return false;
             for (int i = 0; i < SessionSize; i++) if (p[Header + i] != session[i]) return false;
             return true;
         }
 
-        void HandleHello(byte[] p, int n, IPEndPoint from)
+        void HandleHello(byte[] p, int n, Peer from)
         {
-            byte[] reply = new byte[1 + SessionSize];
+            byte[] reply = new byte[1 + SessionSize + 1];
+            reply[1 + SessionSize] = 1; // tells the phone that 5 ms packets are understood
             lock (gate)
             {
                 string token = BitConverter.ToString(p, Header, TokenSize).Replace("-", "");
@@ -162,9 +286,9 @@ namespace OpenMic
                 else if (Active() && activeToken != token) reply[0] = Busy;
                 else
                 {
-                    if (session == null || activeToken != token || !from.Equals(activeEnd))
+                    if (session == null || activeToken != token || !from.Same(activeEnd))
                     {
-                        Jitter.Reset();
+                        EndSession();
                         session = new byte[SessionSize];
                         using (RandomNumberGenerator rng = RandomNumberGenerator.Create()) rng.GetBytes(session);
                         activeToken = token;
@@ -186,18 +310,30 @@ namespace OpenMic
             return b.Length == 0 ? "Phone" : b.ToString();
         }
 
-        void Send(IPEndPoint to, byte type, byte[] body)
+        void Send(Peer to, byte type, byte[] body)
         {
             byte[] p = new byte[Header + body.Length];
             p[0] = (byte)'O'; p[1] = (byte)'M'; p[2] = (byte)'I'; p[3] = (byte)'C'; p[4] = 1; p[5] = type;
             Array.Copy(body, 0, p, Header, body.Length);
-            try { socket.SendTo(p, to); } catch (SocketException) { }
+            try
+            {
+                if (to.Usb == null) { socket.SendTo(p, to.Address); return; }
+                byte[] framed = new byte[p.Length + 2];
+                framed[0] = (byte)(p.Length >> 8);
+                framed[1] = (byte)p.Length;
+                Array.Copy(p, 0, framed, 2, p.Length);
+                to.Usb.GetStream().Write(framed, 0, framed.Length); // only ever called from this connection's own thread
+            }
+            catch (SocketException) { }
+            catch (IOException) { }
+            catch (InvalidOperationException) { }
         }
 
         public void Dispose()
         {
             closing = true;
             socket.Close();
+            if (usbListener != null) usbListener.Stop();
             thread.Join(1000);
         }
     }

@@ -88,6 +88,34 @@ namespace OpenMic
         object GetService(ref Guid iid);
     }
 
+    /// <summary>Windows 10 and later: lets shared audio run with periods shorter than 10 ms.</summary>
+    [ComImport, Guid("7ED4EE07-8E67-4CD4-8C1A-2B7A5987AD42"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioClient3
+    {
+        // IAudioClient
+        void Initialize(int shareMode, uint flags, long bufferDuration, long period, IntPtr format, IntPtr session);
+        int GetBufferSize();
+        long GetStreamLatency();
+        int GetCurrentPadding();
+        [PreserveSig] int IsFormatSupported(int shareMode, IntPtr format, out IntPtr closest);
+        IntPtr GetMixFormat();
+        void GetDevicePeriod(out long defaultPeriod, out long minimumPeriod);
+        void Start();
+        void Stop();
+        void Reset();
+        void SetEventHandle(IntPtr handle);
+        [return: MarshalAs(UnmanagedType.IUnknown)]
+        object GetService(ref Guid iid);
+        // IAudioClient2
+        int IsOffloadCapable(int category);
+        void SetClientProperties(IntPtr properties);
+        void GetBufferSizeLimits(IntPtr format, int eventDriven, out long minimum, out long maximum);
+        // IAudioClient3
+        void GetSharedModeEnginePeriod(IntPtr format, out int normal, out int step, out int minimum, out int maximum);
+        void GetCurrentSharedModeEnginePeriod(out IntPtr format, out int period);
+        void InitializeSharedAudioStream(uint flags, int period, IntPtr format, IntPtr session);
+    }
+
     [ComImport, Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IAudioRenderClient
     {
@@ -124,6 +152,20 @@ namespace OpenMic
                 catch (COMException) { } // unplugged while listing
             }
             return result;
+        }
+
+        /// <summary>The device Windows plays normal sound on, or null.</summary>
+        public static AudioDevice DefaultOutput()
+        {
+            try
+            {
+                IMMDevice d = ((IMMDeviceEnumerator)new MMDeviceEnumeratorCom()).GetDefaultAudioEndpoint(Render, 1);
+                AudioDevice a = new AudioDevice();
+                a.Id = d.GetId();
+                a.Name = FriendlyName(d);
+                return a;
+            }
+            catch (COMException) { return null; }
         }
 
         static string FriendlyName(IMMDevice device)
@@ -185,37 +227,49 @@ namespace OpenMic
 
         void Play()
         {
-            IAudioClient client = Wasapi.Open(deviceId);
+            int queue;
+            bool floats = true;
+            IAudioClient client = OpenFast(out queue);
+            if (client == null)
+            {
+                floats = false;
+                client = Wasapi.Open(deviceId);
+                WaveFormat format = WaveFormat.Pcm16(48000, 2);
+                client.Initialize(0, Wasapi.EventCallback | Wasapi.AutoConvert | Wasapi.GoodResampler, 200000, 0, ref format, IntPtr.Zero);
+                // One and a half device periods instead of the whole buffer: less delay, still some margin.
+                long period, minimum;
+                client.GetDevicePeriod(out period, out minimum);
+                queue = Math.Min(client.GetBufferSize(), (int)(period * 48000 / 10000000 * 3 / 2));
+            }
             using (AutoResetEvent ready = new AutoResetEvent(false))
             {
                 try
                 {
-                    WaveFormat format = WaveFormat.Pcm16(48000, 2);
-                    client.Initialize(0, Wasapi.EventCallback | Wasapi.AutoConvert | Wasapi.GoodResampler, 200000, 0, ref format, IntPtr.Zero);
                     client.SetEventHandle(ready.SafeWaitHandle.DangerousGetHandle());
                     Guid iid = typeof(IAudioRenderClient).GUID;
                     IAudioRenderClient render = (IAudioRenderClient)client.GetService(ref iid);
 
-                    int size = client.GetBufferSize();
-                    float[] mono = new float[size];
-                    short[] stereo = new short[size * 2];
+                    float[] mono = new float[queue], wide = new float[queue * 2];
+                    short[] narrow = new short[queue * 2];
                     WaitHandle[] waits = new WaitHandle[] { stop, ready };
                     client.Start();
                     error = null;
 
                     while (true)
                     {
-                        int free = size - client.GetCurrentPadding();
+                        int free = queue - client.GetCurrentPadding();
                         if (free > 0)
                         {
                             fill(mono, free);
                             for (int i = 0; i < free; i++)
                             {
                                 float v = Math.Max(-1f, Math.Min(1f, mono[i]));
-                                stereo[2 * i] = stereo[2 * i + 1] = (short)(v * 32767f);
+                                if (floats) wide[2 * i] = wide[2 * i + 1] = v;
+                                else narrow[2 * i] = narrow[2 * i + 1] = (short)(v * 32767f);
                             }
                             IntPtr p = render.GetBuffer(free);
-                            Marshal.Copy(stereo, 0, p, free * 2);
+                            if (floats) Marshal.Copy(wide, 0, p, free * 2);
+                            else Marshal.Copy(narrow, 0, p, free * 2);
                             render.ReleaseBuffer(free, 0);
                         }
                         int signalled = WaitHandle.WaitAny(waits, 2000);
@@ -226,6 +280,43 @@ namespace OpenMic
                 }
                 finally { Marshal.ReleaseComObject(client); }
             }
+        }
+
+        /// <summary>
+        /// Opens the device with its shortest period, or returns null if it cannot do that in 48 kHz stereo.
+        /// With VB-CABLE this removes about 30 ms of delay.
+        /// </summary>
+        IAudioClient OpenFast(out int queue)
+        {
+            queue = 0;
+            IAudioClient client = Wasapi.Open(deviceId);
+            IntPtr format = IntPtr.Zero;
+            try
+            {
+                IAudioClient3 fast = client as IAudioClient3;
+                if (fast != null)
+                {
+                    format = fast.GetMixFormat();
+                    WaveFormat f = (WaveFormat)Marshal.PtrToStructure(format, typeof(WaveFormat));
+                    // The mix format of shared devices is floating point whenever it has 32 bits.
+                    if (f.SampleRate == 48000 && f.Channels == 2 && f.BitsPerSample == 32)
+                    {
+                        int normal, step, minimum, maximum;
+                        fast.GetSharedModeEnginePeriod(format, out normal, out step, out minimum, out maximum);
+                        if (minimum < normal)
+                        {
+                            fast.InitializeSharedAudioStream(Wasapi.EventCallback, minimum, format, IntPtr.Zero);
+                            queue = Math.Min(client.GetBufferSize(), minimum * 2);
+                            return client;
+                        }
+                    }
+                }
+            }
+            catch (COMException) { } // the ordinary way still works
+            catch (NotImplementedException) { }
+            finally { if (format != IntPtr.Zero) Marshal.FreeCoTaskMem(format); }
+            Marshal.ReleaseComObject(client);
+            return null;
         }
 
         public void Dispose()

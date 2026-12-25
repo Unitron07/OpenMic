@@ -1,5 +1,7 @@
 package org.openmic.app;
 
+import android.content.Context;
+
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
@@ -11,7 +13,7 @@ import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
-/** Broadcasts on the local network and reports every PC running OpenMic. */
+/** Broadcasts on the local network, tries the USB cable, and reports every PC running OpenMic. */
 final class Discovery {
     interface Listener { void onFound(String name, String address); }
 
@@ -19,9 +21,57 @@ final class Discovery {
     private volatile DatagramSocket socket;
     private volatile boolean stopped;
 
-    Discovery(Listener listener) {
+    private final Context context;
+
+    Discovery(Context context, Listener listener) {
+        this.context = context.getApplicationContext();
         this.listener = listener;
+        new Thread(this::askKnown, "known discovery").start();
         new Thread(this::run, "discovery").start();
+        new Thread(this::tryCable, "cable discovery").start();
+    }
+
+    /** Asks remembered PCs directly, for networks that do not pass broadcasts on. */
+    private void askKnown() {
+        byte[] ask = Protocol.packet(Protocol.DISCOVER, 0).array(), buffer = new byte[512];
+        while (!stopped) {
+            for (String address : KnownPcs.all(context).keySet()) {
+                if (stopped) return;
+                try (Link link = Link.open(address, 400)) {
+                    link.send(ask, ask.length);
+                    report(buffer, link.receive(buffer), address);
+                } catch (java.io.IOException e) {
+                    // Not reachable at the moment.
+                }
+            }
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private void tryCable() {
+        byte[] ask = Protocol.packet(Protocol.DISCOVER, 0).array(), buffer = new byte[512];
+        while (!stopped) {
+            try (Link link = Link.open(Link.USB, 1000)) {
+                link.send(ask, ask.length);
+                report(buffer, link.receive(buffer), Link.USB);
+            } catch (java.io.IOException e) {
+                // No cable, or USB is off in the PC app.
+            }
+            try {
+                Thread.sleep(1500);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private void report(byte[] packet, int length, String address) {
+        if (stopped || Protocol.typeOf(packet, length) != Protocol.ANNOUNCE) return;
+        listener.onFound(new String(packet, Protocol.HEADER, length - Protocol.HEADER, StandardCharsets.UTF_8), address);
     }
 
     private void run() {
@@ -40,9 +90,7 @@ final class Discovery {
                     } catch (SocketTimeoutException e) {
                         break;
                     }
-                    if (Protocol.typeOf(buffer, p.getLength()) != Protocol.ANNOUNCE) continue;
-                    String name = new String(buffer, Protocol.HEADER, p.getLength() - Protocol.HEADER, StandardCharsets.UTF_8);
-                    if (!stopped) listener.onFound(name, p.getAddress().getHostAddress());
+                    report(buffer, p.getLength(), p.getAddress().getHostAddress());
                 }
             }
         } catch (java.io.IOException e) {

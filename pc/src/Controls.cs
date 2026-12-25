@@ -35,6 +35,14 @@ namespace OpenMic
             return p;
         }
 
+        /// <summary>App icon, also used by pc/tools/MakeIcon.cs.</summary>
+        public static void Logo(Graphics g, float size)
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Brush back = new SolidBrush(Live)) g.FillEllipse(back, 0, 0, size - 0.5f, size - 0.5f);
+            Mic(g, size * 0.49f, size * 0.52f, size * 0.037f, OnLive, Live, false);
+        }
+
         /// <summary>Draws the microphone glyph in a box of 24 x 24 units centred on (cx, cy).</summary>
         public static void Mic(Graphics g, float cx, float cy, float unit, Color color, Color behind, bool slash)
         {
@@ -163,18 +171,23 @@ namespace OpenMic
                 using (Brush b = new SolidBrush(hover ? Theme.Mix(fill, Color.White, 0.1f) : fill)) g.FillPath(b, p);
                 if (Focused && ShowFocusCues) using (Pen pen = new Pen(Theme.Text, 2f)) g.DrawPath(pen, p);
             }
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, Enabled ? ink : Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
     }
 
     sealed class Slider : Control
     {
+        readonly int minimum, maximum, mark;
         int value;
-        public int Maximum = 400, Mark = 100;
+        float? level;
         public event EventHandler ValueChanged;
 
-        public Slider()
+        /// <param name="mark">A value that is easy to hit, shown as a dot.</param>
+        public Slider(int minimum, int maximum, int mark)
         {
+            this.minimum = value = minimum;
+            this.maximum = maximum;
+            this.mark = mark;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable, true);
             TabStop = true;
             AccessibleRole = AccessibleRole.Slider;
@@ -186,21 +199,28 @@ namespace OpenMic
             get { return value; }
             set
             {
-                int v = Math.Max(0, Math.Min(Maximum, value));
+                int v = Math.Max(minimum, Math.Min(maximum, value));
                 if (v == this.value) return;
                 this.value = v;
-                AccessibleDescription = v + "%";
                 Invalidate();
                 if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
             }
         }
 
-        float Knob { get { return Height * 0.38f; } }
+        /// <summary>A live reading on the same scale, drawn inside the track. Null hides it.</summary>
+        public float? Level
+        {
+            get { return level; }
+            set { if (value != level) { level = value; Invalidate(); } }
+        }
+
+        float Knob { get { return Height * 0.32f; } }
+        float At(float v) { return Knob + (Width - 2 * Knob) * (Math.Max(minimum, Math.Min(maximum, v)) - minimum) / (maximum - minimum); }
 
         void Follow(int x)
         {
-            int v = (int)Math.Round((x - Knob) / (Width - 2 * Knob) * Maximum);
-            Value = Math.Abs(v - Mark) <= Maximum / 60 ? Mark : v; // easy to get back to 100 %
+            int v = minimum + (int)Math.Round((x - Knob) / (Width - 2 * Knob) * (maximum - minimum));
+            Value = Math.Abs(At(mark) - x) < Knob * 0.7f ? mark : v;
         }
 
         protected override void OnMouseDown(MouseEventArgs e) { Focus(); if (e.Button == MouseButtons.Left) Follow(e.X); base.OnMouseDown(e); }
@@ -211,8 +231,8 @@ namespace OpenMic
 
         protected override void OnKeyDown(KeyEventArgs e)
         {
-            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) Value -= 5;
-            else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) Value += 5;
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) Value--;
+            else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) Value++;
             base.OnKeyDown(e);
         }
 
@@ -221,18 +241,101 @@ namespace OpenMic
             Graphics g = e.Graphics;
             g.Clear(Theme.Back);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            float k = Knob, y = Height / 2f, thick = Height * 0.2f, span = Width - 2 * k;
-            float x = k + span * value / Maximum, mark = k + span * Mark / Maximum;
-            using (Pen track = new Pen(Theme.Raised, thick))
-            using (Pen done = new Pen(Theme.Live, thick))
-            {
-                track.StartCap = track.EndCap = done.StartCap = done.EndCap = LineCap.Round;
-                g.DrawLine(track, k, y, Width - k, y);
-                if (x > k + 1) g.DrawLine(done, k, y, x, y);
-            }
-            using (Brush b = new SolidBrush(Theme.Quiet)) g.FillEllipse(b, mark - thick * 0.3f, y - thick * 0.3f, thick * 0.6f, thick * 0.6f);
+            float k = Knob, y = Height / 2f, thick = Height * 0.2f, x = At(value), dot = thick * 0.3f;
+            Line(g, Theme.Raised, thick, k, Width - k, y);
+            if (level == null) Line(g, Theme.Live, thick, k, x, y);
+            else Line(g, level.Value >= value ? Theme.Live : Theme.Quiet, thick, k, At(level.Value), y);
+            using (Brush b = new SolidBrush(Theme.Dim)) g.FillEllipse(b, At(mark) - dot, y - dot, dot * 2, dot * 2);
             using (Brush b = new SolidBrush(Theme.Text)) g.FillEllipse(b, x - k, y - k, 2 * k, 2 * k);
             if (Focused) using (Pen p = new Pen(Theme.Live, 2f)) g.DrawEllipse(p, x - k + 1, y - k + 1, 2 * k - 2, 2 * k - 2);
+        }
+
+        static void Line(Graphics g, Color color, float thick, float from, float to, float y)
+        {
+            if (to - from < 1) return;
+            using (Pen p = new Pen(color, thick))
+            {
+                p.StartCap = p.EndCap = LineCap.Round;
+                g.DrawLine(p, from, y, to, y);
+            }
+        }
+    }
+
+    /// <summary>On/off switch with its label on the left.</summary>
+    sealed class Toggle : CheckBox
+    {
+        public Toggle(string text)
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            Text = text;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float h = Font.Height * 1.05f, w = h * 1.85f, y = (Height - h) / 2f, inset = h * 0.16f, knob = h - 2 * inset;
+            RectangleF r = new RectangleF(Width - w - 1, y, w, h);
+            using (GraphicsPath p = Theme.Round(r, h / 2 - 0.1f))
+            {
+                using (Brush b = new SolidBrush(Checked ? Theme.Live : Theme.Quiet)) g.FillPath(b, p);
+                if (Focused && ShowFocusCues) using (Pen pen = new Pen(Theme.Text, 1.5f)) g.DrawPath(pen, p);
+            }
+            using (Brush b = new SolidBrush(Theme.Text))
+                g.FillEllipse(b, Checked ? r.Right - inset - knob : r.X + inset, y + inset, knob, knob);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, (int)(Width - w), Height), Theme.Text,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    /// <summary>A row of figures about the connection.</summary>
+    sealed class StatsBar : Control
+    {
+        readonly string[] labels;
+        readonly string[] values;
+        readonly bool[] poor;
+        public Font ValueFont;
+
+        public StatsBar(params string[] labels)
+        {
+            this.labels = labels;
+            values = new string[labels.Length];
+            poor = new bool[labels.Length];
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AccessibleRole = AccessibleRole.StaticText;
+        }
+
+        /// <param name="value">Null shows a dash.</param>
+        /// <param name="isPoor">Draws the figure as a warning.</param>
+        public void Set(int index, string value, bool isPoor)
+        {
+            if (values[index] == value && poor[index] == isPoor) return;
+            values[index] = value;
+            poor[index] = isPoor;
+            string all = "";
+            for (int i = 0; i < labels.Length; i++) all += labels[i] + ": " + (values[i] ?? "unknown") + ". ";
+            AccessibleName = all;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, Width - 1, Height - 1), Height * 0.12f))
+            using (Brush b = new SolidBrush(Theme.Surface)) g.FillPath(b, p);
+
+            int cell = Width / labels.Length, big = ValueFont.Height, top = (Height - big - Font.Height) / 2;
+            TextFormatFlags flags = TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                Color ink = values[i] == null ? Theme.Quiet : poor[i] ? Theme.Warn : Theme.Text;
+                TextRenderer.DrawText(g, values[i] ?? "\u2013", ValueFont, new Rectangle(i * cell, top, cell, big), ink, flags);
+                TextRenderer.DrawText(g, labels[i], Font, new Rectangle(i * cell, top + big, cell, Font.Height + 2), Theme.Dim, flags);
+            }
         }
     }
 
@@ -270,7 +373,7 @@ namespace OpenMic
             {
                 g.Clear(Theme.Surface);
                 int h = Font.Height;
-                DrawLabel(g, SelectedItem == null ? "Choose a device" : SelectedItem.ToString(), new Rectangle(0, 0, Width - h, Height));
+                DrawLabel(g, SelectedItem == null ? "None" : SelectedItem.ToString(), new Rectangle(0, 0, Width - h, Height));
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 float x = Width - h, y = Height / 2f, s = h * 0.24f;
                 using (Pen p = new Pen(Theme.Dim, h * 0.1f)) g.DrawLines(p, new PointF[] { new PointF(x - s, y - s / 2), new PointF(x, y + s / 2), new PointF(x + s, y - s / 2) });

@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OpenMic")]
 [assembly: AssemblyProduct("OpenMic")]
 [assembly: AssemblyDescription("Use your phone as a microphone on your PC")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace OpenMic
 {
@@ -18,7 +18,8 @@ namespace OpenMic
     public sealed class Settings
     {
         public string DeviceId = "";
-        public int VolumePercent = 100;
+        public int GainDb, GateDb = VoiceChain.GateOff;
+        public bool LowCut = true, EvenOut, Usb;
         public Dictionary<string, string> Phones = new Dictionary<string, string>();
 
         static string FilePath
@@ -42,9 +43,15 @@ namespace OpenMic
                     int eq = line.IndexOf('=');
                     if (eq < 0) continue;
                     string key = line.Substring(0, eq), value = line.Substring(eq + 1);
-                    int volume;
+                    int number;
                     if (key == "device") s.DeviceId = value;
-                    else if (key == "volume" && int.TryParse(value, out volume)) s.VolumePercent = Math.Max(0, Math.Min(400, volume));
+                    else if (key == "gain" && int.TryParse(value, out number)) s.GainDb = number;
+                    else if (key == "gate" && int.TryParse(value, out number)) s.GateDb = number;
+                    else if (key == "lowcut") s.LowCut = value == "1";
+                    else if (key == "evenout") s.EvenOut = value == "1";
+                    else if (key == "usb") s.Usb = value == "1";
+                    // Version 1.0 stored a percentage.
+                    else if (key == "volume" && int.TryParse(value, out number)) s.GainDb = (int)Math.Round(VoiceChain.Decibels(number / 100f));
                     else if (key.StartsWith("phone.")) s.Phones[key.Substring(6)] = value;
                 }
             }
@@ -57,7 +64,11 @@ namespace OpenMic
         {
             StringBuilder b = new StringBuilder();
             b.AppendLine("device=" + DeviceId);
-            b.AppendLine("volume=" + VolumePercent);
+            b.AppendLine("gain=" + GainDb);
+            b.AppendLine("gate=" + GateDb);
+            b.AppendLine("lowcut=" + (LowCut ? 1 : 0));
+            b.AppendLine("evenout=" + (EvenOut ? 1 : 0));
+            b.AppendLine("usb=" + (Usb ? 1 : 0));
             foreach (KeyValuePair<string, string> p in Phones) b.AppendLine("phone." + p.Key + "=" + p.Value);
             try
             {
@@ -74,10 +85,14 @@ namespace OpenMic
         [STAThread]
         static void Main()
         {
+            System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            // For development: a second copy can run on its own port.
+            int port;
+            if (!int.TryParse(Environment.GetEnvironmentVariable("OPENMIC_PORT"), out port)) port = Receiver.DefaultPort;
             bool first;
-            using (new Mutex(true, "OpenMic.SingleInstance", out first))
+            using (new Mutex(true, "OpenMic.SingleInstance." + port, out first))
             {
                 if (!first)
                 {
@@ -86,13 +101,14 @@ namespace OpenMic
                 }
                 Settings settings = Settings.Load();
                 Receiver receiver;
-                try { receiver = new Receiver(Receiver.DefaultPort, new Dictionary<string, string>(settings.Phones)); }
+                try { receiver = new Receiver(port, new Dictionary<string, string>(settings.Phones)); }
                 catch (SocketException e)
                 {
-                    MessageBox.Show("OpenMic could not open UDP port " + Receiver.DefaultPort + ".\n\n" + e.Message, "OpenMic");
+                    MessageBox.Show("OpenMic could not open UDP port " + port + ".\n\n" + e.Message, "OpenMic");
                     return;
                 }
-                using (receiver) Application.Run(new MainForm(settings, receiver));
+                using (receiver)
+                using (UsbLink usb = new UsbLink(port)) Application.Run(new MainForm(settings, receiver, usb));
             }
         }
     }

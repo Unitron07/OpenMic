@@ -13,12 +13,12 @@ New-Item -ItemType Directory -Force $dist, $obj | Out-Null
 $refs = '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll'
 $src = Join-Path $PSScriptRoot 'src'
 
-& $csc /nologo /optimize+ /warn:4 /target:winexe /platform:x64 "/win32manifest:$PSScriptRoot\app.manifest" $refs "/out:$dist\OpenMic.exe" "$src\*.cs"
+& $csc /nologo /optimize+ /warn:4 /target:winexe /platform:x64 "/win32manifest:$PSScriptRoot\app.manifest" "/win32icon:$PSScriptRoot\app.ico" "/resource:$PSScriptRoot\app.ico,app.ico" $refs "/out:$dist\OpenMic.exe" "$src\*.cs"
 if ($LASTEXITCODE) { throw 'Build failed' }
 Write-Host "Built $dist\OpenMic.exe"
 
 if ($Test) {
-    & $csc /nologo /optimize+ /target:exe /platform:x64 $refs "/out:$obj\Tests.exe" "$src\JitterBuffer.cs" "$src\Wasapi.cs" "$src\Receiver.cs" "$PSScriptRoot\test\Tests.cs"
+    & $csc /nologo /optimize+ /target:exe /platform:x64 $refs "/out:$obj\Tests.exe" "$src\JitterBuffer.cs" "$src\Wasapi.cs" "$src\Receiver.cs" "$src\VoiceChain.cs" "$PSScriptRoot\test\Tests.cs"
     if ($LASTEXITCODE) { throw 'Test build failed' }
     & "$obj\Tests.exe"
     if ($LASTEXITCODE) { throw 'Tests failed' }

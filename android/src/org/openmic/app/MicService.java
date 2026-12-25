@@ -13,6 +13,7 @@ import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
 import android.net.wifi.WifiManager;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -20,12 +21,9 @@ import android.os.Process;
 import android.util.Base64;
 
 import java.io.IOException;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
-import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 
 /** Records the microphone and streams it to one PC, also while the screen is off. */
@@ -40,13 +38,16 @@ public final class MicService extends Service {
     static volatile String pcName = "";
     static volatile boolean muted;
     static volatile float peak;
+    static volatile boolean overUsb;
+    /** Round trip to the PC in milliseconds, or a negative number while unknown. */
+    static volatile float ping = -1;
 
     private static final String CHANNEL = "streaming";
     private static final int NOTIFICATION = 1;
 
     private Stream stream;
     private PowerManager.WakeLock wakeLock;
-    private WifiManager.WifiLock wifiLock;
+    private WifiManager.WifiLock wifiLock, fastWifiLock;
 
     static SharedPreferences preferences(Context c) {
         return c.getSharedPreferences("openmic", MODE_PRIVATE);
@@ -62,6 +63,8 @@ public final class MicService extends Service {
         if (stream != null) stream.stop();
         pcName = intent.getStringExtra(EXTRA_NAME);
         muted = false;
+        overUsb = Link.USB.equals(intent.getStringExtra(EXTRA_ADDRESS));
+        ping = -1;
         state = State.CONNECTING;
         startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
         holdLocks();
@@ -73,6 +76,7 @@ public final class MicService extends Service {
         if (stream != null) stream.stop();
         if (wakeLock != null) wakeLock.release();
         if (wifiLock != null) wifiLock.release();
+        if (fastWifiLock != null) fastWifiLock.release();
         state = State.IDLE;
         peak = 0;
         super.onDestroy();
@@ -84,6 +88,9 @@ public final class MicService extends Service {
         wakeLock.acquire();
         wifiLock = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "openmic:stream");
         wifiLock.acquire();
+        // Stops Wi-Fi power saving completely, but Android only honours it while the app is on screen.
+        fastWifiLock = getSystemService(WifiManager.class).createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "openmic:fast");
+        fastWifiLock.acquire();
     }
 
     private Notification notification() {
@@ -119,8 +126,11 @@ public final class MicService extends Service {
         private final boolean processed = preferences(MicService.this).getBoolean("noise", true);
         private volatile boolean stopped;
         private volatile byte[] session;
-        private volatile DatagramSocket socket;
-        private volatile InetAddress pc;
+        /** 1, or 2 for version 1.0 of the PC app, which only takes 10 ms packets. */
+        private volatile int framesPerPacket = 1;
+        private volatile Link link;
+        private long helloAt;
+        private int answers;
 
         Stream(String address) {
             this.address = address;
@@ -137,51 +147,86 @@ public final class MicService extends Service {
             if (!stopped) state = s;
         }
 
-        /** Says hello every half second, which also keeps the session alive, and follows the PC's answers. */
+        /** Keeps a link to the PC open, opening a new one whenever it breaks, until stopped. */
         private void control() {
-            Thread capture = null;
-            try (DatagramSocket s = new DatagramSocket()) {
-                socket = s;
-                pc = InetAddress.getByName(address);
-                s.setSoTimeout(500);
-                capture = new Thread(this::capture, "capture");
-                capture.start();
-
-                byte[] buffer = new byte[512];
-                long lastAnswer = System.currentTimeMillis(), nextHello = 0;
-                while (!stopped) {
-                    long now = System.currentTimeMillis();
-                    if (now >= nextHello) {
-                        send(hello, hello.length);
-                        nextHello = now + 500;
-                    }
-                    if (now - lastAnswer > 3000 && state != State.MIC_ERROR) {
-                        session = null;
-                        set(State.CONNECTING);
-                    }
-                    DatagramPacket p = new DatagramPacket(buffer, buffer.length);
-                    try {
-                        s.receive(p);
-                    } catch (SocketTimeoutException e) {
-                        continue;
-                    } catch (IOException e) {
-                        pause(200); // for example "port unreachable" while the PC app is closed
-                        continue;
-                    }
-                    if (!p.getAddress().equals(pc) || p.getLength() < Protocol.HEADER + 1 + Protocol.SESSION
-                            || Protocol.typeOf(buffer, p.getLength()) != Protocol.STATUS) continue;
-                    lastAnswer = System.currentTimeMillis();
-                    handle(buffer);
+            Thread capture = new Thread(this::capture, "capture");
+            capture.start();
+            while (!stopped) {
+                try (Link l = Link.open(address, 500)) {
+                    link = l;
+                    talk(l);
+                } catch (IOException e) {
+                    session = null;
+                    if (state != State.MIC_ERROR) set(State.CONNECTING);
+                    pause(500);
                 }
-                byte[] last = session;
-                session = null;
-                if (last != null) send(Protocol.packet(Protocol.BYE, Protocol.SESSION).put(last).array(), Protocol.HEADER + Protocol.SESSION);
+                link = null;
+            }
+            try {
                 capture.join(1000);
-            } catch (IOException e) {
-                set(State.CONNECTING);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+        }
+
+        /** Says hello every half second, which also keeps the session alive, and follows the PC's answers. */
+        private void talk(Link l) throws IOException {
+            boolean remembered = false;
+            l.send(Protocol.packet(Protocol.DISCOVER, 0).array(), Protocol.HEADER); // learns the name behind a typed address
+            byte[] buffer = new byte[512];
+            long lastAnswer = System.currentTimeMillis(), nextHello = 0;
+            while (!stopped) {
+                long now = System.currentTimeMillis();
+                if (now >= nextHello) {
+                    helloAt = System.nanoTime();
+                    try {
+                        l.send(hello, hello.length);
+                    } catch (IOException e) {
+                        if (overUsb) throw e; // the cable is out; Wi-Fi often comes back by itself
+                    }
+                    nextHello = now + 500;
+                }
+                if (now - lastAnswer > 3000 && state != State.MIC_ERROR) {
+                    session = null;
+                    set(State.CONNECTING);
+                }
+                int length = l.receive(buffer);
+                if (Protocol.typeOf(buffer, length) == Protocol.ANNOUNCE) {
+                    pcName = new String(buffer, Protocol.HEADER, length - Protocol.HEADER, StandardCharsets.UTF_8);
+                    remembered = false;
+                    continue;
+                }
+                if (length < Protocol.HEADER + 1 + Protocol.SESSION || Protocol.typeOf(buffer, length) != Protocol.STATUS) continue;
+                lastAnswer = System.currentTimeMillis();
+                if (helloAt != 0) {
+                    float ms = (System.nanoTime() - helloAt) / 1e6f;
+                    ping = ping < 0 ? ms : ping + (ms - ping) * 0.3f;
+                    helloAt = 0;
+                }
+                framesPerPacket = length > Protocol.HEADER + 1 + Protocol.SESSION ? 1 : 2;
+                handle(buffer);
+                byte[] id = session;
+                if (id != null && !remembered) {
+                    KnownPcs.remember(MicService.this, address, pcName);
+                    remembered = true;
+                }
+                if (id != null && answers++ % 2 == 0) l.send(info(id), Protocol.HEADER + Protocol.SESSION + 4);
+            }
+            byte[] last = session;
+            session = null;
+            if (last != null) l.send(Protocol.packet(Protocol.BYE, Protocol.SESSION).put(last).array(), Protocol.HEADER + Protocol.SESSION);
+        }
+
+        /** Figures for the PC's connection display. */
+        @SuppressWarnings("deprecation") // the replacement needs a callback and gives the same number
+        private byte[] info(byte[] id) {
+            int battery = getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+            int signal = getSystemService(WifiManager.class).getConnectionInfo().getRssi();
+            int tenths = ping < 0 ? 0xFFFF : Math.min(0xFFFE, Math.round(ping * 10));
+            return Protocol.packet(Protocol.INFO, Protocol.SESSION + 4).put(id)
+                    .put((byte) (battery >= 0 && battery <= 100 ? battery : 255))
+                    .put((byte) (signal > -127 && signal < 0 ? signal : 0))
+                    .putShort((short) tenths).array();
         }
 
         private void handle(byte[] p) {
@@ -211,18 +256,19 @@ public final class MicService extends Service {
             try {
                 int minimum = AudioRecord.getMinBufferSize(Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
                 // VOICE_COMMUNICATION turns on the phone's own noise and echo reduction.
+                // VOICE_PERFORMANCE is the raw microphone with the least delay.
                 record = new AudioRecord(
-                        processed ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                        processed ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_PERFORMANCE,
                         Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                        Math.max(minimum, Protocol.FRAME_SAMPLES * 2 * 4));
+                        Math.max(minimum, Protocol.FRAME_SAMPLES * 2 * 8));
                 record.startRecording();
                 if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                     set(State.MIC_ERROR);
                     return;
                 }
                 short[] samples = new short[Protocol.FRAME_SAMPLES];
-                ByteBuffer packet = Protocol.packet(Protocol.AUDIO, Protocol.SESSION + 4 + samples.length * 2);
-                int sequence = 0;
+                ByteBuffer packet = Protocol.packet(Protocol.AUDIO, Protocol.SESSION + 4 + samples.length * 2 * 2);
+                int sequence = 0, frames = 0;
                 while (!stopped) {
                     int have = 0;
                     while (have < samples.length) {
@@ -242,12 +288,19 @@ public final class MicService extends Service {
                     peak = Math.max(peak, max / 32768f);
 
                     byte[] id = session;
-                    if (id == null) continue;
-                    packet.position(Protocol.HEADER);
-                    packet.order(ByteOrder.BIG_ENDIAN).put(id).putInt(sequence++);
-                    packet.order(ByteOrder.LITTLE_ENDIAN);
+                    if (id == null) {
+                        frames = 0;
+                        continue;
+                    }
+                    if (frames == 0) {
+                        packet.position(Protocol.HEADER);
+                        packet.order(ByteOrder.BIG_ENDIAN).put(id).putInt(sequence++);
+                        packet.order(ByteOrder.LITTLE_ENDIAN);
+                    }
                     for (short v : samples) packet.putShort(v);
-                    send(packet.array(), packet.capacity());
+                    if (++frames < framesPerPacket) continue;
+                    send(packet.array(), packet.position());
+                    frames = 0;
                 }
             } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
                 set(State.MIC_ERROR);
@@ -257,10 +310,12 @@ public final class MicService extends Service {
         }
 
         private void send(byte[] data, int length) {
+            Link l = link;
+            if (l == null) return;
             try {
-                socket.send(new DatagramPacket(data, length, pc, Protocol.PORT));
+                l.send(data, length);
             } catch (IOException e) {
-                // Wi-Fi dropped for a moment. The control loop notices if it lasts.
+                // Dropped for a moment. The control loop notices if it lasts.
             }
         }
 
