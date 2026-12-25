@@ -36,11 +36,14 @@ namespace OpenMic
         }
 
         /// <summary>App icon, also used by pc/tools/MakeIcon.cs.</summary>
-        public static void Logo(Graphics g, float size)
+        public static void Logo(Graphics g, float size) { Logo(g, size, false); }
+
+        public static void Logo(Graphics g, float size, bool muted)
         {
+            Color fill = muted ? Quiet : Live, ink = muted ? Text : OnLive;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Brush back = new SolidBrush(Live)) g.FillEllipse(back, 0, 0, size - 0.5f, size - 0.5f);
-            Mic(g, size * 0.49f, size * 0.52f, size * 0.037f, OnLive, Live, false);
+            using (Brush back = new SolidBrush(fill)) g.FillEllipse(back, 0, 0, size - 0.5f, size - 0.5f);
+            Mic(g, size * 0.49f, size * 0.52f, size * 0.037f, ink, fill, muted);
         }
 
         /// <summary>Draws the microphone glyph in a box of 24 x 24 units centred on (cx, cy).</summary>
@@ -66,6 +69,29 @@ namespace OpenMic
             }
             g.Restore(saved);
         }
+
+        /// <summary>The loudspeaker glyph, in the same box as the microphone.</summary>
+        public static void Speaker(Graphics g, float cx, float cy, float unit, Color color, Color behind, bool slash)
+        {
+            GraphicsState saved = g.Save();
+            g.TranslateTransform(cx, cy);
+            g.ScaleTransform(unit, unit);
+            using (Brush b = new SolidBrush(color))
+            using (Pen p = new Pen(color, 2f))
+            using (Pen gap = new Pen(behind, 5f))
+            {
+                p.StartCap = p.EndCap = LineCap.Round;
+                g.FillPolygon(b, new PointF[] { new PointF(-9, -3), new PointF(-5, -3), new PointF(0, -8), new PointF(0, 8), new PointF(-5, 3), new PointF(-9, 3) });
+                g.DrawArc(p, -4, -4, 8, 8, -45, 90);
+                g.DrawArc(p, -8, -8, 16, 16, -45, 90);
+                if (slash)
+                {
+                    g.DrawLine(gap, -8, -8, 8, 8);
+                    g.DrawLine(p, -8, -8, 8, 8);
+                }
+            }
+            g.Restore(saved);
+        }
     }
 
     /// <summary>
@@ -77,6 +103,7 @@ namespace OpenMic
         const int Half = 36;
         readonly float[] history = new float[Half + 1];
         bool live, hover;
+        public bool Speaker; // shows a loudspeaker instead of a microphone
 
         public LevelRing()
         {
@@ -86,10 +113,15 @@ namespace OpenMic
             Cursor = Cursors.Hand;
         }
 
+        /// <summary>Turns -54 dB to 0 dB into 0 to 1.</summary>
+        public static float Loudness(float peak)
+        {
+            return peak <= 0.002f ? 0f : Math.Min(1f, 1f + (float)(20 * Math.Log10(peak)) / 54f);
+        }
+
         public void Push(float peak, bool isLive)
         {
-            // -54 dB to 0 dB
-            float level = peak <= 0.002f ? 0f : Math.Min(1f, 1f + (float)(20 * Math.Log10(peak)) / 54f);
+            float level = Loudness(peak);
             bool changed = isLive != live;
             live = isLive;
             for (int i = Half; i > 0; i--)
@@ -135,14 +167,15 @@ namespace OpenMic
             Color fill = on ? Theme.Live : Theme.Surface;
             if (hover) fill = Theme.Mix(fill, Color.White, 0.08f);
             using (Brush b = new SolidBrush(fill)) g.FillEllipse(b, c - inner, c - inner, inner * 2, inner * 2);
-            Theme.Mic(g, c, c + size * 0.003f, size * 0.0125f, on ? Theme.OnLive : Theme.Dim, fill, Checked);
+            if (Speaker) Theme.Speaker(g, c, c, size * 0.0125f, on ? Theme.OnLive : Theme.Dim, fill, Checked);
+            else Theme.Mic(g, c, c + size * 0.003f, size * 0.0125f, on ? Theme.OnLive : Theme.Dim, fill, Checked);
             if (Focused && ShowFocusCues)
                 using (Pen p = new Pen(Theme.Text, size * 0.008f))
                     g.DrawEllipse(p, c - inner * 0.93f, c - inner * 0.93f, inner * 1.86f, inner * 1.86f);
         }
     }
 
-    sealed class FlatButton : Button
+    class FlatButton : Button
     {
         readonly Color fill, ink;
         bool hover;
@@ -178,7 +211,7 @@ namespace OpenMic
     /// <summary>A symbol from the icon font that comes with Windows 10 and 11.</summary>
     sealed class IconButton : Button
     {
-        public const string Gear = "\uE713", Back = "\uE72B";
+        public const string Gear = "\uE713", Back = "\uE72B", Speaker = "\uE767", Microphone = "\uE720";
         readonly string symbol;
         bool hover;
 
@@ -206,6 +239,105 @@ namespace OpenMic
             }
             using (Font f = new Font("Segoe MDL2 Assets", Height * 0.5f, GraphicsUnit.Pixel))
                 TextRenderer.DrawText(g, symbol, f, ClientRectangle, hover ? Theme.Text : Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
+        }
+    }
+
+    /// <summary>Small symbols for how a device is connected and how full its battery is.</summary>
+    static class Symbols
+    {
+        public static void Draw(Graphics g, Link link, float x, float y, float size, Color color)
+        {
+            if (link == Link.Bluetooth) Glyph(g, "\uE702", x, y, size, color);
+            else if (link == Link.Usb) Glyph(g, "\uE88E", x, y, size, color);
+            else if (link == Link.WiFi) Glyph(g, "\uE701", x, y, size, color);
+            else if (link == Link.Jack || link == Link.Display)
+            {
+                // The icon font has neither, so these are drawn in a box of 16 x 16.
+                GraphicsState saved = g.Save();
+                g.TranslateTransform(x, y);
+                g.ScaleTransform(size / 16f, size / 16f);
+                using (Brush b = new SolidBrush(color))
+                using (Pen p = new Pen(color, 1.4f))
+                {
+                    if (link == Link.Jack)
+                    {
+                        g.FillPolygon(b, new PointF[] { new PointF(8, 0), new PointF(9.6f, 2), new PointF(9.6f, 7), new PointF(6.4f, 7), new PointF(6.4f, 2) });
+                        g.FillRectangle(b, 5, 8, 6, 5);
+                        g.DrawLine(p, 8, 13, 8, 16);
+                    }
+                    else
+                    {
+                        g.DrawPolygon(p, new PointF[] { new PointF(1, 4), new PointF(15, 4), new PointF(15, 9), new PointF(12.5f, 12), new PointF(3.5f, 12), new PointF(1, 9) });
+                        g.DrawLine(p, 4.5f, 7.5f, 11.5f, 7.5f);
+                    }
+                }
+                g.Restore(saved);
+            }
+        }
+
+        public static void Battery(Graphics g, int percent, float x, float y, float size, Color color)
+        {
+            Glyph(g, percent >= 95 ? "\uE83F" : ((char)(0xE850 + percent / 10)).ToString(), x, y, size, color);
+        }
+
+        static void Glyph(Graphics g, string symbol, float x, float y, float size, Color color)
+        {
+            using (Font f = new Font("Segoe MDL2 Assets", size, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, symbol, f, new Point((int)x, (int)y), color, TextFormatFlags.NoPadding);
+        }
+    }
+
+    /// <summary>Right-click menus in the colours of the window.</summary>
+    sealed class DarkMenu : ToolStripProfessionalRenderer
+    {
+        public DarkMenu() : base(new Colors()) { RoundedEdges = false; }
+
+        sealed class Colors : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return Theme.Raised; } }
+            public override Color MenuBorder { get { return Theme.Quiet; } }
+            public override Color MenuItemBorder { get { return Theme.Quiet; } }
+            public override Color MenuItemSelected { get { return Theme.Quiet; } }
+        }
+    }
+
+    /// <summary>One of the tabs at the top of the window. Being a radio button, it works with the arrow keys.</summary>
+    sealed class TabButton : RadioButton
+    {
+        readonly string symbol;
+        bool over;
+
+        public TabButton(string symbol, string text)
+        {
+            this.symbol = symbol;
+            Text = text;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            AccessibleRole = AccessibleRole.PageTab;
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { over = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color ink = Checked || over ? Theme.Text : Theme.Dim;
+            float line = Height * 0.075f;
+            int bottom = Height - (int)(line * 2);
+            const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding;
+            using (Font icons = new Font("Segoe MDL2 Assets", Font.Size, GraphicsUnit.Pixel))
+            {
+                int icon = TextRenderer.MeasureText(g, symbol, icons, Size.Empty, flags).Width, gap = icon / 2;
+                int left = (Width - icon - gap - TextRenderer.MeasureText(g, Text, Font, Size.Empty, flags).Width) / 2;
+                TextRenderer.DrawText(g, symbol, icons, new Rectangle(left, 1, icon + 2, bottom), Checked ? Theme.Live : ink, flags);
+                TextRenderer.DrawText(g, Text, Font, new Rectangle(left + icon + gap, 0, Width, bottom), ink, flags);
+            }
+            if (Checked || Focused && ShowFocusCues)
+                using (GraphicsPath p = Theme.Round(new RectangleF(0, Height - line - 1, Width - 1, line), line / 2 - 0.1f))
+                using (Brush b = new SolidBrush(Checked ? Theme.Live : Theme.Dim)) g.FillPath(b, p);
         }
     }
 
@@ -273,7 +405,7 @@ namespace OpenMic
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(Theme.Back);
+            g.Clear(Parent.BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float k = Knob, y = Height / 2f, thick = Height * 0.2f, x = At(value), dot = thick * 0.3f;
             Line(g, Theme.Raised, thick, k, Width - k, y);
@@ -308,7 +440,7 @@ namespace OpenMic
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(Theme.Back);
+            g.Clear(Parent.BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float h = Font.Height * 1.05f, w = h * 1.85f, y = (Height - h) / 2f, inset = h * 0.16f, knob = h - 2 * inset;
             RectangleF r = new RectangleF(Width - w - 1, y, w, h);

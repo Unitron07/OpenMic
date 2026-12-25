@@ -11,7 +11,7 @@ $dist = Join-Path (Split-Path $PSScriptRoot) 'dist'
 $obj = Join-Path $PSScriptRoot 'obj'
 New-Item -ItemType Directory -Force $dist, $obj | Out-Null
 
-$refs = '/r:System.dll', '/r:System.Core.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll'
+$refs = '/r:System.dll', '/r:System.Core.dll', '/r:System.Security.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll'
 $src = Join-Path $PSScriptRoot 'src'
 
 $hash = 'F97E34275EB884B6076A96D261683D2A43C6B2D97DDF9E346BC06F7C8057EB04' # also in NoiseRemover.cs
@@ -36,7 +36,7 @@ if ($LASTEXITCODE) { throw 'Build failed' }
 Write-Host "Built $dist\OpenMic.exe"
 
 if ($Test) {
-    & $csc /nologo /optimize+ /target:exe /platform:x64 $noise $refs "/out:$obj\Tests.exe" "$src\JitterBuffer.cs" "$src\Wasapi.cs" "$src\Receiver.cs" "$src\VoiceChain.cs" "$src\NoiseRemover.cs" "$PSScriptRoot\test\Tests.cs"
+    & $csc /nologo /optimize+ /target:exe /platform:x64 $noise $refs "/out:$obj\Tests.exe" "$src\JitterBuffer.cs" "$src\Wasapi.cs" "$src\Receiver.cs" "$src\SecureChannel.cs" "$src\VoiceChain.cs" "$src\NoiseRemover.cs" "$src\SystemSound.cs" "$src\OutputGuard.cs" "$PSScriptRoot\test\Tests.cs"
     if ($LASTEXITCODE) { throw 'Test build failed' }
     & "$obj\Tests.exe"
     if ($LASTEXITCODE) { throw 'Tests failed' }

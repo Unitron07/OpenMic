@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OpenMic")]
 [assembly: AssemblyProduct("OpenMic")]
 [assembly: AssemblyDescription("Use your phone as a microphone on your PC")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 
 namespace OpenMic
 {
@@ -22,7 +22,11 @@ namespace OpenMic
         public int Eq;
         public bool LowCut = true, EvenOut, SoftenS, Denoise, Usb;
         public bool StartMinimized = true, CloseToTray;
-        public Dictionary<string, string> Phones = new Dictionary<string, string>();
+        public int MuteKey; // a System.Windows.Forms.Keys value, 0 for none
+        public string MainOutput = "", StandIn = ""; // see OutputGuard
+        public Dictionary<string, CopyChoice> Copies = new Dictionary<string, CopyChoice>(); // by output ID, or "phone"
+        public Dictionary<string, string> Phones = new Dictionary<string, string>(), PhoneKeys = new Dictionary<string, string>();
+        public string Identity = ""; // see KeyPair.Save
 
         static string FilePath
         {
@@ -56,10 +60,16 @@ namespace OpenMic
                     else if (key == "eq" && int.TryParse(value, out number) && number >= 0 && number < VoiceChain.EqNames.Length) s.Eq = number;
                     else if (key == "startminimized") s.StartMinimized = value == "1";
                     else if (key == "closetotray") s.CloseToTray = value == "1";
+                    else if (key == "mutekey" && int.TryParse(value, out number)) s.MuteKey = number;
+                    else if (key == "mainoutput") s.MainOutput = value;
+                    else if (key == "standin") s.StandIn = value;
                     else if (key == "usb") s.Usb = value == "1";
                     // Version 1.0 stored a percentage.
                     else if (key == "volume" && int.TryParse(value, out number)) s.GainDb = (int)Math.Round(VoiceChain.Decibels(number / 100f));
+                    else if (key.StartsWith("copy.")) s.Copies[key.Substring(5)] = CopyChoice.Parse(value);
                     else if (key.StartsWith("phone.")) s.Phones[key.Substring(6)] = value;
+                    else if (key.StartsWith("phonekey.")) s.PhoneKeys[key.Substring(9)] = value;
+                    else if (key == "identity") s.Identity = value;
                 }
             }
             catch (IOException) { } // first run
@@ -80,8 +90,14 @@ namespace OpenMic
             b.AppendLine("eq=" + Eq);
             b.AppendLine("startminimized=" + (StartMinimized ? 1 : 0));
             b.AppendLine("closetotray=" + (CloseToTray ? 1 : 0));
+            b.AppendLine("mutekey=" + MuteKey);
+            b.AppendLine("mainoutput=" + MainOutput);
+            b.AppendLine("standin=" + StandIn);
             b.AppendLine("usb=" + (Usb ? 1 : 0));
+            foreach (KeyValuePair<string, CopyChoice> c in Copies) b.AppendLine("copy." + c.Key + "=" + c.Value);
             foreach (KeyValuePair<string, string> p in Phones) b.AppendLine("phone." + p.Key + "=" + p.Value);
+            foreach (KeyValuePair<string, string> p in PhoneKeys) b.AppendLine("phonekey." + p.Key + "=" + p.Value);
+            b.AppendLine("identity=" + Identity);
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
@@ -120,8 +136,15 @@ namespace OpenMic
                 Startup.Refresh();
                 Settings settings = Settings.Load();
                 bool hidden = settings.StartMinimized && Array.IndexOf(args, Startup.Argument) >= 0;
+                KeyPair identity = KeyPair.Load(settings.Identity);
+                if (identity == null)
+                {
+                    identity = KeyPair.Create();
+                    settings.Identity = identity.Save();
+                    settings.Save();
+                }
                 Receiver receiver;
-                try { receiver = new Receiver(port, new Dictionary<string, string>(settings.Phones)); }
+                try { receiver = new Receiver(port, new Dictionary<string, string>(settings.Phones), new Dictionary<string, string>(settings.PhoneKeys), identity); }
                 catch (SocketException e)
                 {
                     MessageBox.Show("OpenMic could not open UDP port " + port + ".\n\n" + e.Message, "OpenMic");

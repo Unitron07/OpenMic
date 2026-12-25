@@ -3,6 +3,7 @@ package org.openmic.app;
 import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.RectF;
 import android.view.View;
 
@@ -16,6 +17,7 @@ final class LevelRing extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF box = new RectF();
     private boolean live, muted;
+    boolean speaker; // shows a loudspeaker instead of a microphone
 
     LevelRing(Context c) {
         super(c);
@@ -76,13 +78,31 @@ final class LevelRing extends View {
         g.scale(unit, unit);
         paint.setColor(ink);
         paint.setStyle(Paint.Style.FILL);
-        box.set(-3, -10, 3, 2);
-        g.drawRoundRect(box, 3, 3, paint);
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(2);
-        box.set(-6, -7, 6, 5);
-        g.drawArc(box, 0, 180, false, paint);
-        g.drawLine(0, 5, 0, 8.5f, paint);
+        if (speaker) {
+            Path p = new Path();
+            p.moveTo(-9, -3);
+            p.lineTo(-5, -3);
+            p.lineTo(0, -8);
+            p.lineTo(0, 8);
+            p.lineTo(-5, 3);
+            p.lineTo(-9, 3);
+            p.close();
+            g.drawPath(p, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2);
+            box.set(-4, -4, 4, 4);
+            g.drawArc(box, -45, 90, false, paint);
+            box.set(-8, -8, 8, 8);
+            g.drawArc(box, -45, 90, false, paint);
+        } else {
+            box.set(-3, -10, 3, 2);
+            g.drawRoundRect(box, 3, 3, paint);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2);
+            box.set(-6, -7, 6, 5);
+            g.drawArc(box, 0, 180, false, paint);
+            g.drawLine(0, 5, 0, 8.5f, paint);
+        }
         if (muted) {
             paint.setColor(behind);
             paint.setStrokeWidth(5);

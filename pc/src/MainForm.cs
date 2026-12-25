@@ -41,7 +41,6 @@ namespace OpenMic
         bool updatingDevices;
 
         // Shared with the audio thread.
-        volatile bool muted;
         volatile float peak;
         volatile bool connected;
 
@@ -66,9 +65,18 @@ namespace OpenMic
         readonly LevelRing ring = new LevelRing();
         readonly IconButton gear = new IconButton(IconButton.Gear, "Settings");
         readonly SettingsPage page;
+        readonly TabButton micTab = new TabButton(IconButton.Microphone, "Mic"), speakerTab = new TabButton(IconButton.Speaker, "Speaker");
+        readonly Panel micPage = new Panel();
+        readonly SoundPage soundPage;
+        readonly SoundSharer sharer;
+        List<AudioDevice> real = new List<AudioDevice>();
+        bool phoneCanPlay;
         readonly System.Threading.EventWaitHandle showRequest; // set when the program is started a second time
         bool startHidden, exiting;
         readonly NotifyIcon tray = new NotifyIcon();
+        readonly Icon trayIcon, trayMuted;
+        string windowsOutput; // to notice a change quickly
+        int ticks;
         readonly System.Windows.Forms.Timer fast = new System.Windows.Forms.Timer(), slow = new System.Windows.Forms.Timer();
 
         public MainForm(Settings settings, Receiver receiver, UsbLink usb, System.Threading.EventWaitHandle showRequest, bool startHidden)
@@ -91,7 +99,7 @@ namespace OpenMic
             StartPosition = FormStartPosition.CenterScreen;
 
             ring.AccessibleName = "Mute";
-            ring.CheckedChanged += delegate { muted = ring.Checked; UpdateStatus(); };
+            ring.CheckedChanged += delegate { receiver.Muted = ring.Checked; UpdateStatus(); };
             status.Font = Pixels("Segoe UI Semibold", 22);
             status.TextAlign = detail.TextAlign = ContentAlignment.TopCenter;
             detail.ForeColor = deviceLabel.ForeColor = gainLabel.ForeColor = gateLabel.ForeColor = eqLabel.ForeColor = Theme.Dim;
@@ -139,9 +147,23 @@ namespace OpenMic
             page.Closed += delegate { page.Visible = false; gear.Focus(); };
             page.ForgetPhones += delegate { ForgetPhones(); };
             page.ResetVoice += delegate { ResetVoice(); };
+            page.MuteKey.Changed += delegate { settings.MuteKey = (int)page.MuteKey.Value; settings.Save(); RegisterMuteKey(); };
             gear.Click += delegate { page.Open(); };
 
-            Controls.AddRange(new Control[] { page, gear, ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
+            sharer = new SoundSharer(settings.Copies, receiver.SendSound);
+            soundPage = new SoundPage(settings, sharer, S, status.Font, Pixels("Segoe UI Semibold", 14), Pixels("Segoe UI", 12));
+            soundPage.Changed += delegate { ApplySound(); };
+            micTab.Font = speakerTab.Font = Pixels("Segoe UI Semibold", 16);
+            micTab.Checked = true;
+            speakerTab.CheckedChanged += delegate
+            {
+                if (speakerTab.Checked) ApplySound(); // shows what is plugged in right now
+                soundPage.Visible = speakerTab.Checked;
+                micPage.Visible = !speakerTab.Checked;
+            };
+
+            Controls.AddRange(new Control[] { page, micTab, speakerTab, gear, micPage, soundPage });
+            micPage.Controls.AddRange(new Control[] { ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
                 eqLabel, eq, denoise, lowCut, evenOut, softenS, usbToggle, usbText, listen, record, stats });
 
             gain.Value = settings.GainDb;
@@ -154,7 +176,9 @@ namespace OpenMic
             usbToggle.Checked = settings.Usb;
             ApplyVoice();
 
-            tray.Icon = LoadIcon(SystemInformation.SmallIconSize);
+            trayIcon = TrayIcon(false);
+            trayMuted = TrayIcon(true);
+            tray.Icon = trayIcon;
             tray.Text = "OpenMic";
             tray.Visible = true;
             tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Restore(); };
@@ -164,7 +188,7 @@ namespace OpenMic
             menu.Items.Add("Exit", null, delegate { exiting = true; Close(); });
             foreach (ToolStripItem item in menu.Items) item.ForeColor = Theme.Text;
             menu.BackColor = Theme.Surface;
-            menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenu());
+            menu.Renderer = new DarkMenu();
             tray.ContextMenuStrip = menu;
 
             RefreshDevices();
@@ -191,10 +215,10 @@ namespace OpenMic
         /// <summary>Ring and status on the left, controls on the right, connection figures along the bottom.</summary>
         void Arrange()
         {
-            int margin = S(28), leftWidth = S(290), left = margin, right = left + leftWidth + S(36), width = S(500), h;
+            int top = S(58), margin = S(28), leftWidth = S(290), left = margin, right = left + leftWidth + S(36), width = S(500), h;
 
-            // Right column
-            int y = margin;
+            // Right column. Everything but the tabs is placed relative to the page below them.
+            int y = S(16);
             if (showPair)
             {
                 int pad = S(16), inner = width - 2 * pad;
@@ -251,7 +275,7 @@ namespace OpenMic
 
             // Left column, centred beside the right one
             int ringSize = S(270), statusHeight = TextHeight(status, leftWidth), detailHeight = TextHeight(detail, leftWidth);
-            y = margin + Math.Max(0, (columns - margin - ringSize - S(8) - statusHeight - S(4) - detailHeight - S(18 + 36)) / 2);
+            y = S(16) + Math.Max(0, (columns - S(16) - ringSize - S(8) - statusHeight - S(4) - detailHeight - S(18 + 36)) / 2);
             ring.SetBounds(left + (leftWidth - ringSize) / 2, y, ringSize, ringSize);
             y += ringSize + S(8);
             status.SetBounds(left, y, leftWidth, statusHeight);
@@ -265,11 +289,16 @@ namespace OpenMic
             y = Math.Max(columns, y + S(36)) + S(24);
             stats.SetBounds(left, y, right + width - left, S(70));
             int height = y + S(70 + 24);
-            gear.SetBounds(S(20), S(20), S(36), S(36));
 
-            Size wanted = new Size(right + width + margin, height);
+            Size wanted = new Size(right + width + margin, top + height);
             if (ClientSize != wanted) ClientSize = wanted;
             page.SetBounds(0, 0, wanted.Width, wanted.Height);
+            micTab.SetBounds(margin, S(14), S(96), S(40));
+            speakerTab.SetBounds(margin + S(104), S(14), S(124), S(40));
+            gear.SetBounds(wanted.Width - S(20 + 36), S(16), S(36), S(36));
+            micPage.SetBounds(0, top, wanted.Width, height);
+            soundPage.SetBounds(0, top, wanted.Width, height);
+            soundPage.Align(ring.Bounds, status.Bounds);
         }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -278,21 +307,12 @@ namespace OpenMic
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            RegisterMuteKey();
             int on = 1, caption = ColorTranslator.ToWin32(Theme.Back);
             DwmSetWindowAttribute(Handle, 20, ref on, 4);      // dark title bar
             DwmSetWindowAttribute(Handle, 35, ref caption, 4); // same colour as the window (Windows 11)
             SetWindowTheme(devices.Handle, "DarkMode_CFD", null);
             SetWindowTheme(eq.Handle, "DarkMode_CFD", null);
-        }
-
-        sealed class DarkMenu : ProfessionalColorTable
-        {
-            public override Color ToolStripDropDownBackground { get { return Theme.Surface; } }
-            public override Color MenuBorder { get { return Theme.Raised; } }
-            public override Color MenuItemBorder { get { return Theme.Raised; } }
-            public override Color MenuItemSelected { get { return Theme.Raised; } }
-            public override Color MenuItemSelectedGradientBegin { get { return Theme.Raised; } }
-            public override Color MenuItemSelectedGradientEnd { get { return Theme.Raised; } }
         }
 
         // ---- Audio -------------------------------------------------------
@@ -306,7 +326,7 @@ namespace OpenMic
             float max = 0f;
             for (int i = 0; i < count; i++)
             {
-                if (muted) buffer[i] = 0f;
+                if (receiver.Muted) buffer[i] = 0f;
                 max = Math.Max(max, Math.Abs(buffer[i]));
             }
             if (max > peak) peak = max;
@@ -335,10 +355,10 @@ namespace OpenMic
         /// <summary>The normal Windows output, or null after telling the user why it cannot be used.</summary>
         AudioDevice Speakers(string title)
         {
-            AudioDevice speakers = Wasapi.DefaultOutput();
+            AudioDevice speakers = Wasapi.MainOutput();
             string problem = null;
             if (speakers == null) problem = "Windows has no speakers or headphones to play on.";
-            else if (speakers.Name.StartsWith("CABLE"))
+            else if (speakers.IsCable)
                 problem = "Windows is using VB-CABLE as its speakers. Choose your headphones as the Windows output first.";
             if (problem == null) return speakers;
             MessageBox.Show(this, problem, title);
@@ -408,6 +428,7 @@ namespace OpenMic
                 monitor = new AudioOutput(speakers.Id, monitorAudio.Read);
             }
             listen.Text = "Stop listening";
+            ApplySound();
         }
 
         void StopMonitor()
@@ -417,6 +438,7 @@ namespace OpenMic
             monitor.Dispose();
             monitor = null;
             listen.Text = "Hear yourself";
+            ApplySound();
         }
 
         void ApplyVoice()
@@ -443,17 +465,15 @@ namespace OpenMic
 
         // ---- Devices -----------------------------------------------------
 
-        /// <summary>VB-CABLE's normal input, including the extra cables A to D. Not its 16-channel twin.</summary>
-        static bool IsCable(AudioDevice d)
-        {
-            return System.Text.RegularExpressions.Regex.IsMatch(d.Name, @"^CABLE(-[A-D])? Input\b");
-        }
-
         void RefreshDevices()
         {
             List<AudioDevice> list;
-            try { list = Wasapi.List(Wasapi.Render).FindAll(IsCable); }
+            try { list = Wasapi.List(Wasapi.Render); }
             catch (COMException) { return; } // Windows audio service restarting
+            real = list.FindAll(delegate(AudioDevice d) { return d.Real; });
+            GuardOutput(list);
+            list = list.FindAll(delegate(AudioDevice d) { return d.IsCable; });
+            ApplySound();
 
             string signature = "";
             foreach (AudioDevice d in list) signature += d.Id + d.Name + "|";
@@ -476,6 +496,33 @@ namespace OpenMic
             AudioDevice now = devices.SelectedItem as AudioDevice;
             if ((now == null ? null : now.Id) != (current == null ? null : current.Id)) OpenOutput();
             UpdateHint();
+        }
+
+        void GuardOutput(List<AudioDevice> all)
+        {
+            string id = windowsOutput = Wasapi.DefaultId();
+            AudioDevice next = OutputGuard.Decide(all.Find(delegate(AudioDevice d) { return d.Id == id; }), real, ref settings.MainOutput, ref settings.StandIn);
+            if (next != null && WindowsOutput.Choose(next.Id)) windowsOutput = next.Id;
+        }
+
+        void RegisterMuteKey()
+        {
+            bool free = Hotkey.Register(Handle, page.MuteKey.Waiting ? Keys.None : page.MuteKey.Value);
+            page.MuteKey.Taken = !free;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Hotkey.Message) ring.Checked = !ring.Checked;
+            base.WndProc(ref m);
+        }
+
+        void ApplySound()
+        {
+            // While hearing yourself, the phone would play your voice into its own microphone, and howl.
+            sharer.Apply(real, phoneCanPlay && monitor == null);
+            PhoneInfo info = receiver.Phone ?? new PhoneInfo();
+            soundPage.Show(real, receiver.ConnectedPhone, phoneCanPlay, receiver.OverUsb ? Link.Usb : info.SignalDbm != null ? Link.WiFi : Link.Unknown, info.BatteryPercent);
         }
 
         void DeviceChosen()
@@ -507,20 +554,26 @@ namespace OpenMic
             string oldText = status.Text + detail.Text + pairText.Text + usbText.Text;
             bool oldPair = showPair;
             connected = phone != null;
+            bool canPlay = phone != null && receiver.Phone.CanPlay;
+            if (canPlay != phoneCanPlay) { phoneCanPlay = canPlay; ApplySound(); }
             if (phone == null && recording) StopTest();
             UpdateRecordButton();
             UpdateNoise();
-            Set(status, phone == null ? "Waiting for phone" : muted ? "Muted" : "Live from " + phone);
+            Set(status, phone == null ? "Waiting for phone" : receiver.Muted ? "Muted" : "Live from " + phone);
             if (error != null) Set(detail, "Output error: " + error);
             else if (phone != null)
                 Set(detail, "");
             else Set(detail, LocalAddresses());
-            Set(tray, phone != null ? "OpenMic: connected" : "OpenMic: waiting");
+            Set(tray, receiver.Muted ? "OpenMic: muted" : phone != null ? "OpenMic: connected" : "OpenMic: waiting");
+            Icon icon = receiver.Muted ? trayMuted : trayIcon;
+            if (tray.Icon != icon) tray.Icon = icon;
+            if (receiver.NewKey) { receiver.NewKey = false; SavePhones(); }
+            if (++ticks % 10 == 0 && Wasapi.DefaultId() != windowsOutput) RefreshDevices(); // a third of a second, not three
 
             if (pending != null)
             {
                 Set(pairText, "\"" + pending + "\" wants to connect");
-                if (!showPair) { pairPanel.Visible = showPair = true; page.Visible = false; Restore(); }
+                if (!showPair) { pairPanel.Visible = showPair = true; page.Visible = false; micTab.Checked = true; Restore(); }
             }
             else if (showPair) pairPanel.Visible = showPair = false;
 
@@ -533,7 +586,9 @@ namespace OpenMic
             bool canListen = phone != null || monitor != null;
             if (listen.Enabled != canListen) { listen.Enabled = canListen; listen.Invalidate(); }
 
+            if (ring.Checked != receiver.Muted) ring.Checked = receiver.Muted; // changed on the phone
             ring.Push(peak, phone != null);
+            if (speakerTab.Checked && Visible && !page.Visible) soundPage.Animate();
             peak = 0f;
             if (oldPair != showPair || oldText != status.Text + detail.Text + pairText.Text + usbText.Text) Arrange();
         }
@@ -632,10 +687,16 @@ namespace OpenMic
         void Answer(bool allow)
         {
             receiver.AnswerPending(allow);
-            settings.Phones = receiver.TrustedCopy();
-            settings.Save();
+            SavePhones();
             pairPanel.Visible = showPair = false;
             Arrange();
+        }
+
+        void SavePhones()
+        {
+            settings.Phones = receiver.TrustedCopy();
+            settings.PhoneKeys = receiver.KeysCopy();
+            settings.Save();
         }
 
         void ForgetPhones()
@@ -643,8 +704,7 @@ namespace OpenMic
             if (MessageBox.Show(this, "Forget all paired phones? Each one will have to be allowed again.", "OpenMic",
                 MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             receiver.ForgetAll();
-            settings.Phones.Clear();
-            settings.Save();
+            SavePhones();
         }
 
         void ResetVoice()
@@ -706,9 +766,21 @@ namespace OpenMic
             tray.Visible = false;
             StopTest();
             StopMonitor();
+            soundPage.Unmute();
+            sharer.Dispose();
             if (output != null) output.Dispose();
             settings.Save();
             base.OnFormClosed(e);
+        }
+
+        static Icon TrayIcon(bool muted)
+        {
+            int size = SystemInformation.SmallIconSize.Width;
+            using (Bitmap b = new Bitmap(size, size))
+            {
+                using (Graphics g = Graphics.FromImage(b)) Theme.Logo(g, size, muted);
+                return Icon.FromHandle(b.GetHicon()); // both are kept for as long as the program runs
+            }
         }
 
         static Icon LoadIcon(Size size)

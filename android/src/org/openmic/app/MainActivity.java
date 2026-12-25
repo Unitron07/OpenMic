@@ -48,10 +48,13 @@ public final class MainActivity extends Activity {
     private final Map<String, Long> seen = new HashMap<>();
     private Discovery discovery;
     private boolean wasLive, screenHeld;
+    /** Connects by itself once each time the app is opened, so that Stop means stop. */
+    private boolean mayConnect;
 
     private LinearLayout pickView, liveView, pcList;
     private TextView searching, liveTitle, liveDetail;
     private LevelRing ring;
+    private Switch echo;
 
     private String wantedName, wantedAddress;
 
@@ -74,7 +77,17 @@ public final class MainActivity extends Activity {
         manual.setOnClickListener(v -> askForAddress());
         pickView.addView(manual, spaced(16));
         Switch noise = option("Reduce background noise", "noise", true);
-        pickView.addView(noise, spaced(16));
+        Switch mic = option("Use microphone", "mic", true);
+        noise.setEnabled(mic.isChecked());
+        noise.setAlpha(mic.isChecked() ? 1 : 0.4f);
+        mic.setOnCheckedChangeListener((v, on) -> {
+            MicService.preferences(this).edit().putBoolean("mic", on).apply();
+            noise.setEnabled(on);
+            noise.setAlpha(on ? 1 : 0.4f);
+        });
+        pickView.addView(mic, spaced(16));
+        pickView.addView(noise, spaced(0));
+        pickView.addView(option("Connect automatically", "auto", false), spaced(0));
         root.addView(pickView);
 
         liveView = column();
@@ -97,12 +110,18 @@ public final class MainActivity extends Activity {
         liveView.addView(stop, spaced(32));
         root.addView(liveView);
 
+        echo = option("Cancel echo", "echo", true);
+        echo.setOnCheckedChangeListener((v, on) -> {
+            MicService.preferences(this).edit().putBoolean("echo", on).apply();
+            MicService.cancelEcho = on;
+        });
+        root.addView(echo, spaced(8));
         Switch awake = option("Keep screen on", "awake", false);
         awake.setOnCheckedChangeListener((v, on) -> {
             MicService.preferences(this).edit().putBoolean("awake", on).apply();
             if (on) askForBattery();
         });
-        root.addView(awake, spaced(8));
+        root.addView(awake, spaced(0));
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -119,6 +138,23 @@ public final class MainActivity extends Activity {
         });
         setContentView(scroll);
         showPcs();
+        mayConnect = saved == null;
+    }
+
+    /** The app's icon was tapped while it was already open in the background. */
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        mayConnect = true;
+    }
+
+    private void connectAutomatically() {
+        if (!mayConnect || !MicService.preferences(this).getBoolean("auto", false)) return;
+        String last = MicService.preferences(this).getString("last", null);
+        for (Map.Entry<String, String> e : found.entrySet()) { // the cable comes first
+            if (!e.getValue().equals(last)) continue;
+            connect(e.getValue(), e.getKey());
+            return;
+        }
     }
 
     @Override protected void onStart() {
@@ -155,6 +191,7 @@ public final class MainActivity extends Activity {
         }
         pickView.setVisibility(live ? View.GONE : View.VISIBLE);
         liveView.setVisibility(live ? View.VISIBLE : View.GONE);
+        echo.setVisibility(live && MicService.echoPossible ? View.VISIBLE : View.GONE);
         if (live != wasLive) {
             wasLive = live;
             if (!live) showPcs(); // a new PC may have been remembered
@@ -162,24 +199,28 @@ public final class MainActivity extends Activity {
         if (!live) {
             long now = SystemClock.elapsedRealtime();
             if (found.keySet().removeIf(address -> now - seen.get(address) > 7000)) showPcs();
+            connectAutomatically();
             return;
         }
+        mayConnect = false;
 
         String pc = MicService.pcName, title, detail;
         switch (s) {
             case STREAMING:
-                title = MicService.muted ? "Muted" : "Live";
+                title = MicService.muted ? "Muted" : MicService.useMic ? "Live" : MicService.playing ? "Playing" : "Connected";
                 detail = pc + (MicService.overUsb ? "  \u00b7  USB" : "")
                         + (MicService.ping < 0 ? "" : "  \u00b7  " + Math.max(1, Math.round(MicService.ping)) + " ms");
                 break;
             case WAITING_FOR_APPROVAL: title = "Waiting for approval"; detail = "Click Allow on " + pc; break;
             case BLOCKED: title = "Blocked"; detail = pc + " refused this phone"; break;
+            case PC_CHANGED: title = "PC not recognized"; detail = "Remove " + pc + " from the list to pair again"; break;
             case BUSY: title = "PC is busy"; detail = "Another phone is connected to " + pc; break;
             case MIC_ERROR: title = "Microphone unavailable"; detail = "Another app may be using it"; break;
             default: title = "Connecting"; detail = pc;
         }
         set(liveTitle, title);
         set(liveDetail, detail);
+        ring.speaker = !MicService.useMic;
         float peak = MicService.peak;
         MicService.peak = 0;
         ring.push(peak, s == MicService.State.STREAMING, MicService.muted);
@@ -190,7 +231,7 @@ public final class MainActivity extends Activity {
         Map<String, String> known = KnownPcs.all(this);
         for (Map.Entry<String, String> e : found.entrySet()) {
             boolean cable = e.getKey().equals(Link.USB);
-            addPc(e.getValue(), e.getKey(), cable ? "USB" : null, R.color.live, R.color.on_live, known.containsKey(e.getKey()));
+            addPc(e.getValue(), e.getKey(), cable ? "USB" : null, R.color.live, R.color.on_live, known.containsValue(e.getValue()));
         }
         boolean waiting = false;
         for (Map.Entry<String, String> e : known.entrySet()) {
@@ -221,7 +262,7 @@ public final class MainActivity extends Activity {
         if (known) b.setOnLongClickListener(v -> {
             new AlertDialog.Builder(this)
                     .setMessage("Remove " + name + " from this list?")
-                    .setPositiveButton("Remove", (d, w) -> { KnownPcs.forget(this, address); showPcs(); })
+                    .setPositiveButton("Remove", (d, w) -> { KnownPcs.forget(this, name); showPcs(); })
                     .setNegativeButton("Cancel", null)
                     .show();
             return true;
@@ -246,9 +287,11 @@ public final class MainActivity extends Activity {
     }
 
     private void connect(String name, String address) {
+        mayConnect = false;
         wantedName = name;
         wantedAddress = address;
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (MicService.preferences(this).getBoolean("mic", true)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(Build.VERSION.SDK_INT >= 33
                     ? new String[] {Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
                     : new String[] {Manifest.permission.RECORD_AUDIO}, 1);
