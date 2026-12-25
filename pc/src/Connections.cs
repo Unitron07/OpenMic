@@ -141,9 +141,34 @@ namespace OpenMic
             return null;
         }
 
-        /// <summary>Disconnects a Bluetooth device's music and call connections. Can take a few seconds.</summary>
+        /// <summary>Disconnects a Bluetooth device completely. Can take a few seconds.</summary>
         /// <returns>False if nothing accepted it.</returns>
-        public static bool Disconnect(string id) { return Bluetooth(Address(id), 1); }
+        public static bool Disconnect(string id)
+        {
+            string address = Address(id);
+            // Sound first, so that Windows does not connect it again. That alone leaves the device connected, though.
+            bool sound = Bluetooth(address, 1);
+            return CutLink(address) || sound;
+        }
+
+        static bool CutLink(string address)
+        {
+            if (address == null) return false;
+            long number = Convert.ToInt64(address, 16);
+            int size = 4, returned;
+            IntPtr radio, search = BluetoothFindFirstRadio(ref size, out radio);
+            if (search == IntPtr.Zero) return false;
+            bool done = false;
+            do
+            {
+                const int disconnectDevice = 0x41000C;
+                done |= DeviceIoControl(radio, disconnectDevice, ref number, 8, IntPtr.Zero, 0, out returned, IntPtr.Zero);
+                CloseHandle(radio);
+            }
+            while (BluetoothFindNextRadio(search, out radio));
+            BluetoothFindRadioClose(search);
+            return done;
+        }
 
         static bool Bluetooth(string address, int request)
         {
@@ -172,6 +197,11 @@ namespace OpenMic
             return done;
         }
 
+        [DllImport("bthprops.cpl")] static extern IntPtr BluetoothFindFirstRadio(ref int size, out IntPtr radio);
+        [DllImport("bthprops.cpl")] static extern bool BluetoothFindNextRadio(IntPtr search, out IntPtr radio);
+        [DllImport("bthprops.cpl")] static extern bool BluetoothFindRadioClose(IntPtr search);
+        [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(IntPtr device, int code, ref long input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Get_Device_ID_List_SizeW")] static extern int CM_Get_Device_ID_List_Size(out int length, string filter, int flags);
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Get_Device_ID_ListW")] static extern int CM_Get_Device_ID_List(string filter, [Out] char[] buffer, int length, int flags);
         [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode, EntryPoint = "CM_Locate_DevNodeW")] static extern int CM_Locate_DevNode(out int handle, string id, int flags);
