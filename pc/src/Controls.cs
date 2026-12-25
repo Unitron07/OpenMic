@@ -66,6 +66,29 @@ namespace OpenMic
             }
             g.Restore(saved);
         }
+
+        /// <summary>The loudspeaker glyph, in the same box as the microphone.</summary>
+        public static void Speaker(Graphics g, float cx, float cy, float unit, Color color, Color behind, bool slash)
+        {
+            GraphicsState saved = g.Save();
+            g.TranslateTransform(cx, cy);
+            g.ScaleTransform(unit, unit);
+            using (Brush b = new SolidBrush(color))
+            using (Pen p = new Pen(color, 2f))
+            using (Pen gap = new Pen(behind, 5f))
+            {
+                p.StartCap = p.EndCap = LineCap.Round;
+                g.FillPolygon(b, new PointF[] { new PointF(-9, -3), new PointF(-5, -3), new PointF(0, -8), new PointF(0, 8), new PointF(-5, 3), new PointF(-9, 3) });
+                g.DrawArc(p, -4, -4, 8, 8, -45, 90);
+                g.DrawArc(p, -8, -8, 16, 16, -45, 90);
+                if (slash)
+                {
+                    g.DrawLine(gap, -8, -8, 8, 8);
+                    g.DrawLine(p, -8, -8, 8, 8);
+                }
+            }
+            g.Restore(saved);
+        }
     }
 
     /// <summary>
@@ -77,6 +100,7 @@ namespace OpenMic
         const int Half = 36;
         readonly float[] history = new float[Half + 1];
         bool live, hover;
+        public bool Speaker; // shows a loudspeaker instead of a microphone
 
         public LevelRing()
         {
@@ -86,10 +110,15 @@ namespace OpenMic
             Cursor = Cursors.Hand;
         }
 
+        /// <summary>Turns -54 dB to 0 dB into 0 to 1.</summary>
+        public static float Loudness(float peak)
+        {
+            return peak <= 0.002f ? 0f : Math.Min(1f, 1f + (float)(20 * Math.Log10(peak)) / 54f);
+        }
+
         public void Push(float peak, bool isLive)
         {
-            // -54 dB to 0 dB
-            float level = peak <= 0.002f ? 0f : Math.Min(1f, 1f + (float)(20 * Math.Log10(peak)) / 54f);
+            float level = Loudness(peak);
             bool changed = isLive != live;
             live = isLive;
             for (int i = Half; i > 0; i--)
@@ -135,7 +164,8 @@ namespace OpenMic
             Color fill = on ? Theme.Live : Theme.Surface;
             if (hover) fill = Theme.Mix(fill, Color.White, 0.08f);
             using (Brush b = new SolidBrush(fill)) g.FillEllipse(b, c - inner, c - inner, inner * 2, inner * 2);
-            Theme.Mic(g, c, c + size * 0.003f, size * 0.0125f, on ? Theme.OnLive : Theme.Dim, fill, Checked);
+            if (Speaker) Theme.Speaker(g, c, c, size * 0.0125f, on ? Theme.OnLive : Theme.Dim, fill, Checked);
+            else Theme.Mic(g, c, c + size * 0.003f, size * 0.0125f, on ? Theme.OnLive : Theme.Dim, fill, Checked);
             if (Focused && ShowFocusCues)
                 using (Pen p = new Pen(Theme.Text, size * 0.008f))
                     g.DrawEllipse(p, c - inner * 0.93f, c - inner * 0.93f, inner * 1.86f, inner * 1.86f);
@@ -313,7 +343,7 @@ namespace OpenMic
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(Theme.Back);
+            g.Clear(Parent.BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float k = Knob, y = Height / 2f, thick = Height * 0.2f, x = At(value), dot = thick * 0.3f;
             Line(g, Theme.Raised, thick, k, Width - k, y);
@@ -348,7 +378,7 @@ namespace OpenMic
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
-            g.Clear(Theme.Back);
+            g.Clear(Parent.BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
             float h = Font.Height * 1.05f, w = h * 1.85f, y = (Height - h) / 2f, inset = h * 0.16f, knob = h - 2 * inset;
             RectangleF r = new RectangleF(Width - w - 1, y, w, h);

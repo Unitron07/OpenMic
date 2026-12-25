@@ -49,7 +49,9 @@ Open the **Speaker** tab in the PC window. Windows keeps playing on its normal o
   microphone, and the phone plays it in call quality. With headphones it plays in full quality.
 - **Any other headphones or speakers** connected to the PC.
 
-Each has its own volume and a delay. Copies play slightly later than the normal output, and Bluetooth adds more. To line
+The ring shows what the PC is playing; click it to mute the copies without muting the PC.
+
+Each has its own volume and a delay, shown while it is switched on. Copies play slightly later than the normal output, and Bluetooth adds more. To line
 two up, make the slowest one the Windows output and delay the others.
 
 To use the phone only as a speaker, turn off *Use microphone* in the phone app before connecting.

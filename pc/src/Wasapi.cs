@@ -146,6 +146,8 @@ namespace OpenMic
         public string Id, Name;
         /// <summary>Real headphones or speakers: not a virtual cable, and not the call-quality twin of a Bluetooth headset.</summary>
         public bool Real;
+        /// <summary>Windows' "form factor": 1 speakers, 3 headphones, 5 headset, 8 digital, 9 monitor or TV.</summary>
+        public int Shape;
 
         /// <summary>VB-CABLE's normal input, including the extra cables A to D. Not its 16-channel twin.</summary>
         public bool IsCable { get { return System.Text.RegularExpressions.Regex.IsMatch(Name, @"^CABLE(-[A-D])? Input\b"); } }
@@ -198,8 +200,18 @@ namespace OpenMic
             a.Id = d.GetId();
             a.Name = Text(d, 14) ?? "Unknown device";
             string bus = Text(d, 24); // what the driver hangs on: USB, HDAUDIO, BTHENUM, or ROOT for software
+            a.Shape = Shape(d);
             a.Real = bus != "ROOT" && bus != "BTHHFENUM";
             return a;
+        }
+
+        static int Shape(IMMDevice device)
+        {
+            PropertyKey key = new PropertyKey();
+            key.FormatId = new Guid("1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E");
+            PropVariant v = device.OpenPropertyStore(0).GetValue(ref key);
+            try { return v.Type == 19 ? (int)v.Value : 0; }
+            finally { PropVariantClear(ref v); }
         }
 
         static string Text(IMMDevice device, int property)
@@ -222,6 +234,37 @@ namespace OpenMic
         [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant v);
         [DllImport("avrt.dll", CharSet = CharSet.Unicode, EntryPoint = "AvSetMmThreadCharacteristicsW")]
         public static extern IntPtr AvSetMmThreadCharacteristics(string task, ref int index);
+    }
+
+    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioMeterInformation
+    {
+        float GetPeakValue();
+    }
+
+    /// <summary>Reads how loud an output is at the moment. Costs almost nothing, as Windows measures this anyway.</summary>
+    sealed class OutputMeter
+    {
+        string openId;
+        IAudioMeterInformation meter;
+
+        public float Peak(string id)
+        {
+            try
+            {
+                if (id != openId)
+                {
+                    if (meter != null) Marshal.ReleaseComObject(meter);
+                    meter = null;
+                    openId = id;
+                    if (id == null) return 0;
+                    Guid iid = typeof(IAudioMeterInformation).GUID;
+                    meter = (IAudioMeterInformation)((IMMDeviceEnumerator)new MMDeviceEnumeratorCom()).GetDevice(id).Activate(ref iid, 23, IntPtr.Zero);
+                }
+                return meter == null ? 0 : meter.GetPeakValue();
+            }
+            catch (COMException) { openId = null; return 0; } // unplugged; opened again next time
+        }
     }
 
     /// <summary>Plays mono or stereo float samples from a callback into one output device, reopening it if it goes away.</summary>

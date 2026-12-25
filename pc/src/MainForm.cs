@@ -148,7 +148,7 @@ namespace OpenMic
             gear.Click += delegate { page.Open(); };
 
             sharer = new SoundSharer(settings.Copies, receiver.SendSound);
-            soundPage = new SoundPage(settings, sharer, S);
+            soundPage = new SoundPage(settings, sharer, S, status.Font, Pixels("Segoe UI Semibold", 14), Pixels("Segoe UI", 12));
             soundPage.Changed += delegate { ApplySound(); };
             micTab.Font = speakerTab.Font = Pixels("Segoe UI Semibold", 16);
             micTab.Checked = true;
@@ -293,6 +293,7 @@ namespace OpenMic
             gear.SetBounds(wanted.Width - S(20 + 36), S(16), S(36), S(36));
             micPage.SetBounds(0, top, wanted.Width, height);
             soundPage.SetBounds(0, top, wanted.Width, height);
+            soundPage.Align(ring.Bounds, status.Bounds);
         }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -565,6 +566,7 @@ namespace OpenMic
             if (listen.Enabled != canListen) { listen.Enabled = canListen; listen.Invalidate(); }
 
             ring.Push(peak, phone != null);
+            if (speakerTab.Checked && Visible && !page.Visible) soundPage.Animate();
             peak = 0f;
             if (oldPair != showPair || oldText != status.Text + detail.Text + pairText.Text + usbText.Text) Arrange();
         }

@@ -243,6 +243,8 @@ namespace OpenMic
         readonly float[] line = new float[48000 * 2];
         int lineAt, frameAt;
         byte[] frame = new byte[JitterBuffer.FrameSamples * 4];
+        /// <summary>Silences every copy, but not the PC itself.</summary>
+        public volatile bool Muted;
         volatile CopyChoice phone; // null while nothing goes to the phone
 
         public SoundSharer(Dictionary<string, CopyChoice> choices, SendToPhone sendToPhone)
@@ -285,7 +287,7 @@ namespace OpenMic
                 c.Buffer.Read(b, frames);
                 SystemSound s = source;
                 // Just became the Windows output: silent until Apply closes it, or it would hear itself.
-                float level = s == null || s.MainId == c.Id ? 0 : c.Choice.Level;
+                float level = Muted || s == null || s.MainId == c.Id ? 0 : c.Choice.Level;
                 for (int i = 0; i < frames * 2; i++) b[i] *= level;
             }, 2);
         }
@@ -309,7 +311,7 @@ namespace OpenMic
             foreach (Copy c in copies) c.Buffer.Write(stereo, frames);
             CopyChoice choice = phone;
             if (choice == null) return;
-            float level = choice.Level * 32767f;
+            float level = Muted ? 0 : choice.Level * 32767f;
             int delay = choice.DelayMs * 48;
             for (int i = 0; i < frames; i++)
             {
