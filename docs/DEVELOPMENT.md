@@ -6,7 +6,9 @@ pc/src/JitterBuffer.cs   packet reordering, loss concealment, clock drift
 pc/src/NoiseRemover.cs   DeepFilterNet, loaded from inside the exe
 pc/src/VoiceChain.cs     low cut, noise gate, gain, EQ, compressor, de-esser, limiter
 pc/src/UsbLink.cs        USB cable mode, through adb
-pc/src/Wasapi.cs         Windows audio output
+pc/src/Wasapi.cs         Windows audio devices and output
+pc/src/SystemSound.cs    captures the PC's sound and copies it to other outputs and the phone
+pc/src/SoundPage.cs      page behind the speaker icon
 pc/src/MainForm.cs       window and tray icon
 pc/src/SettingsPage.cs   settings page behind the gear
 pc/src/Startup.cs        starting with Windows
@@ -16,12 +18,19 @@ android/src/.../Discovery.java     finds PCs
 android/src/.../Link.java          UDP and USB connections
 android/src/.../KnownPcs.java      remembered PCs
 android/src/.../MicService.java    recording and streaming, as a foreground service
+android/src/.../Speaker.java       plays the PC's sound
+android/src/.../JitterBuffer.java  the same buffer as on the PC, in stereo
 android/src/.../MainActivity.java  screens
 android/src/.../LevelRing.java     the ring, same drawing as on the PC
 ```
 
 Path of the audio: phone microphone → UDP → jitter buffer → noise removal → voice processing and mute → WASAPI → `CABLE Input` →
 `CABLE Output` → your app.
+
+The other way: Windows output → loopback capture → one buffer per extra output, or UDP → jitter buffer → phone.
+
+Phones cancel the echo of their own speaker reliably only during calls. So with the microphone on and no headphones,
+`Speaker.java` switches the phone to call mode. `MicService` then opens the microphone again with echo cancellation.
 
 ## PC
 
@@ -49,12 +58,22 @@ Noise removal uses the official Windows build of DeepFilterNet 0.5.6. `pc\build.
 SHA-256 and packs it into the exe, which is why the exe is about 40 MB. It is unpacked to `%LOCALAPPDATA%\OpenMic` when
 noise removal is first switched on.
 
+To check sound sharing on real devices, this plays a tone on one output and listens to its copy on another:
+
+```powershell
+.\pc\obj\Tests.exe share "FROM" "TO"
+```
+
+Virtual devices can stutter by themselves, so use real ones. Set `OPENMIC_MAIN` to part of an output's name to share that
+output's sound instead of the Windows default.
+
 Settings are in `%APPDATA%\OpenMic\settings.txt`. Set `OPENMIC_DATA` to use another folder, and
 `OPENMIC_PORT` to run a second copy on another port. On the phone, enter `address:port` to reach it.
 
 ## Android
 
 There is no Gradle project; `android\build.ps1` calls the SDK tools directly.
+`-Test` also runs the tests of the sound buffer, on the PC.
 
 The first build creates `android\signing.keystore`, which git ignores. Android only installs an update that
 is signed with the same key, so back it up. If you lose it, uninstall the app before installing a new build.

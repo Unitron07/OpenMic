@@ -178,7 +178,7 @@ namespace OpenMic
     /// <summary>A symbol from the icon font that comes with Windows 10 and 11.</summary>
     sealed class IconButton : Button
     {
-        public const string Gear = "\uE713", Back = "\uE72B";
+        public const string Gear = "\uE713", Back = "\uE72B", Speaker = "\uE767";
         readonly string symbol;
         bool hover;
 

@@ -36,7 +36,7 @@ if ($LASTEXITCODE) { throw 'Build failed' }
 Write-Host "Built $dist\OpenMic.exe"
 
 if ($Test) {
-    & $csc /nologo /optimize+ /target:exe /platform:x64 $noise $refs "/out:$obj\Tests.exe" "$src\JitterBuffer.cs" "$src\Wasapi.cs" "$src\Receiver.cs" "$src\VoiceChain.cs" "$src\NoiseRemover.cs" "$PSScriptRoot\test\Tests.cs"
+    & $csc /nologo /optimize+ /target:exe /platform:x64 $noise $refs "/out:$obj\Tests.exe" "$src\JitterBuffer.cs" "$src\Wasapi.cs" "$src\Receiver.cs" "$src\VoiceChain.cs" "$src\NoiseRemover.cs" "$src\SystemSound.cs" "$PSScriptRoot\test\Tests.cs"
     if ($LASTEXITCODE) { throw 'Test build failed' }
     & "$obj\Tests.exe"
     if ($LASTEXITCODE) { throw 'Tests failed' }

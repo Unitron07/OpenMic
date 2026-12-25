@@ -74,7 +74,16 @@ public final class MainActivity extends Activity {
         manual.setOnClickListener(v -> askForAddress());
         pickView.addView(manual, spaced(16));
         Switch noise = option("Reduce background noise", "noise", true);
-        pickView.addView(noise, spaced(16));
+        Switch mic = option("Use microphone", "mic", true);
+        noise.setEnabled(mic.isChecked());
+        noise.setAlpha(mic.isChecked() ? 1 : 0.4f);
+        mic.setOnCheckedChangeListener((v, on) -> {
+            MicService.preferences(this).edit().putBoolean("mic", on).apply();
+            noise.setEnabled(on);
+            noise.setAlpha(on ? 1 : 0.4f);
+        });
+        pickView.addView(mic, spaced(16));
+        pickView.addView(noise, spaced(0));
         root.addView(pickView);
 
         liveView = column();
@@ -168,7 +177,7 @@ public final class MainActivity extends Activity {
         String pc = MicService.pcName, title, detail;
         switch (s) {
             case STREAMING:
-                title = MicService.muted ? "Muted" : "Live";
+                title = MicService.muted ? "Muted" : MicService.useMic ? "Live" : MicService.playing ? "Playing" : "Connected";
                 detail = pc + (MicService.overUsb ? "  \u00b7  USB" : "")
                         + (MicService.ping < 0 ? "" : "  \u00b7  " + Math.max(1, Math.round(MicService.ping)) + " ms");
                 break;
@@ -180,6 +189,7 @@ public final class MainActivity extends Activity {
         }
         set(liveTitle, title);
         set(liveDetail, detail);
+        ring.speaker = !MicService.useMic;
         float peak = MicService.peak;
         MicService.peak = 0;
         ring.push(peak, s == MicService.State.STREAMING, MicService.muted);
@@ -248,7 +258,8 @@ public final class MainActivity extends Activity {
     private void connect(String name, String address) {
         wantedName = name;
         wantedAddress = address;
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+        if (MicService.preferences(this).getBoolean("mic", true)
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(Build.VERSION.SDK_INT >= 33
                     ? new String[] {Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS}
                     : new String[] {Manifest.permission.RECORD_AUDIO}, 1);

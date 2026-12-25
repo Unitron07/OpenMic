@@ -12,6 +12,7 @@ import android.content.pm.ServiceInfo;
 import android.media.AudioFormat;
 import android.media.AudioRecord;
 import android.media.MediaRecorder;
+import android.media.audiofx.AcousticEchoCanceler;
 import android.net.wifi.WifiManager;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -26,7 +27,7 @@ import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 
-/** Records the microphone and streams it to one PC, also while the screen is off. */
+/** Streams the microphone to one PC and plays that PC's sound, also while the screen is off. */
 public final class MicService extends Service {
     static final String ACTION_STOP = "org.openmic.app.STOP";
     static final String EXTRA_ADDRESS = "address", EXTRA_NAME = "name";
@@ -39,6 +40,9 @@ public final class MicService extends Service {
     static volatile boolean muted;
     static volatile float peak;
     static volatile boolean overUsb;
+    /** False when the phone is only used as a speaker. */
+    static volatile boolean useMic = true;
+    static volatile boolean playing;
     /** Round trip to the PC in milliseconds, or a negative number while unknown. */
     static volatile float ping = -1;
 
@@ -65,8 +69,10 @@ public final class MicService extends Service {
         muted = false;
         overUsb = Link.USB.equals(intent.getStringExtra(EXTRA_ADDRESS));
         ping = -1;
+        useMic = preferences(this).getBoolean("mic", true);
         state = State.CONNECTING;
-        startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                | (useMic ? ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE : 0));
         holdLocks();
         stream = new Stream(intent.getStringExtra(EXTRA_ADDRESS));
         return START_NOT_STICKY;
@@ -79,6 +85,7 @@ public final class MicService extends Service {
         if (fastWifiLock != null) fastWifiLock.release();
         state = State.IDLE;
         peak = 0;
+        playing = false;
         super.onDestroy();
     }
 
@@ -95,14 +102,14 @@ public final class MicService extends Service {
 
     private Notification notification() {
         NotificationManager m = getSystemService(NotificationManager.class);
-        m.createNotificationChannel(new NotificationChannel(CHANNEL, "Microphone in use", NotificationManager.IMPORTANCE_LOW));
+        m.createNotificationChannel(new NotificationChannel(CHANNEL, "Connected to a PC", NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1,
                 new Intent(this, MicService.class).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.mic)
                 .setContentTitle("OpenMic is on")
-                .setContentText("Sending this phone's microphone to " + pcName)
+                .setContentText((useMic ? "Microphone for " : "Speaker for ") + pcName)
                 .setContentIntent(open)
                 .setOngoing(true)
                 .addAction(new Notification.Action.Builder(null, "Stop", stop).build())
@@ -129,6 +136,8 @@ public final class MicService extends Service {
         /** 1, or 2 for version 1.0 of the PC app, which only takes 10 ms packets. */
         private volatile int framesPerPacket = 1;
         private volatile Link link;
+        private final boolean mic = useMic;
+        private Speaker speaker;
         private long helloAt;
         private int answers;
 
@@ -149,8 +158,10 @@ public final class MicService extends Service {
 
         /** Keeps a link to the PC open, opening a new one whenever it breaks, until stopped. */
         private void control() {
+            Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO);
+            speaker = new Speaker(MicService.this, mic);
             Thread capture = new Thread(this::capture, "capture");
-            capture.start();
+            if (mic) capture.start();
             while (!stopped) {
                 try (Link l = Link.open(address, 500)) {
                     link = l;
@@ -162,6 +173,7 @@ public final class MicService extends Service {
                 }
                 link = null;
             }
+            speaker.stop();
             try {
                 capture.join(1000);
             } catch (InterruptedException e) {
@@ -173,7 +185,7 @@ public final class MicService extends Service {
         private void talk(Link l) throws IOException {
             boolean remembered = false;
             l.send(Protocol.packet(Protocol.DISCOVER, 0).array(), Protocol.HEADER); // learns the name behind a typed address
-            byte[] buffer = new byte[512];
+            byte[] buffer = new byte[2048];
             long lastAnswer = System.currentTimeMillis(), nextHello = 0;
             while (!stopped) {
                 long now = System.currentTimeMillis();
@@ -191,6 +203,11 @@ public final class MicService extends Service {
                     set(State.CONNECTING);
                 }
                 int length = l.receive(buffer);
+                if (Protocol.typeOf(buffer, length) == Protocol.SOUND) {
+                    sound(buffer, length);
+                    continue;
+                }
+                playing = speaker.playing();
                 if (Protocol.typeOf(buffer, length) == Protocol.ANNOUNCE) {
                     pcName = new String(buffer, Protocol.HEADER, length - Protocol.HEADER, StandardCharsets.UTF_8);
                     remembered = false;
@@ -210,7 +227,7 @@ public final class MicService extends Service {
                     KnownPcs.remember(MicService.this, address, pcName);
                     remembered = true;
                 }
-                if (id != null && answers++ % 2 == 0) l.send(info(id), Protocol.HEADER + Protocol.SESSION + 4);
+                if (id != null && answers++ % 2 == 0) l.send(info(id), Protocol.HEADER + Protocol.SESSION + 5);
             }
             byte[] last = session;
             session = null;
@@ -223,10 +240,24 @@ public final class MicService extends Service {
             int battery = getSystemService(BatteryManager.class).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
             int signal = getSystemService(WifiManager.class).getConnectionInfo().getRssi();
             int tenths = ping < 0 ? 0xFFFF : Math.min(0xFFFE, Math.round(ping * 10));
-            return Protocol.packet(Protocol.INFO, Protocol.SESSION + 4).put(id)
+            return Protocol.packet(Protocol.INFO, Protocol.SESSION + 5).put(id)
                     .put((byte) (battery >= 0 && battery <= 100 ? battery : 255))
                     .put((byte) (signal > -127 && signal < 0 ? signal : 0))
-                    .putShort((short) tenths).array();
+                    .putShort((short) tenths)
+                    .put((byte) 1) // can play sound
+                    .array();
+        }
+
+        private void sound(byte[] p, int length) {
+            int o = Protocol.HEADER + Protocol.SESSION;
+            byte[] id = session;
+            if (id == null || length != o + 4 + JitterBuffer.FRAME * 4) return;
+            for (int i = 0; i < id.length; i++) if (p[Protocol.HEADER + i] != id[i]) return;
+            speaker.put(ByteBuffer.wrap(p).getInt(o), p, o + 4);
+            if (mic) return;
+            speaker.muted = muted;
+            peak = Math.max(peak, speaker.peak);
+            speaker.peak = 0;
         }
 
         private void handle(byte[] p) {
@@ -252,30 +283,47 @@ public final class MicService extends Service {
 
         private void capture() {
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO);
-            AudioRecord record = null;
             try {
-                int minimum = AudioRecord.getMinBufferSize(Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
-                // VOICE_COMMUNICATION turns on the phone's own noise and echo reduction.
-                // VOICE_PERFORMANCE is the raw microphone with the least delay.
-                record = new AudioRecord(
-                        processed ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_PERFORMANCE,
-                        Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-                        Math.max(minimum, Protocol.FRAME_SAMPLES * 2 * 8));
+                // Opened again whenever the loudspeaker starts or stops being audible to it.
+                while (!stopped && record(speaker.needsEchoCancelling())) { }
+            } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
+                set(State.MIC_ERROR);
+            }
+        }
+
+        private int sequence;
+
+        /** Returns true to be called again with another setting. */
+        private boolean record(boolean echo) {
+            int minimum = AudioRecord.getMinBufferSize(Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+            // VOICE_COMMUNICATION turns on the phone's own noise and echo reduction.
+            // VOICE_PERFORMANCE is the raw microphone with the least delay.
+            AudioRecord record = new AudioRecord(
+                    processed || echo ? MediaRecorder.AudioSource.VOICE_COMMUNICATION : MediaRecorder.AudioSource.VOICE_PERFORMANCE,
+                    Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                    Math.max(minimum, Protocol.FRAME_SAMPLES * 2 * 8));
+            AcousticEchoCanceler canceler = null;
+            try {
+                if (echo && AcousticEchoCanceler.isAvailable()) { // usually on already with this source
+                    canceler = AcousticEchoCanceler.create(record.getAudioSessionId());
+                    if (canceler != null) canceler.setEnabled(true);
+                }
                 record.startRecording();
                 if (record.getRecordingState() != AudioRecord.RECORDSTATE_RECORDING) {
                     set(State.MIC_ERROR);
-                    return;
+                    return false;
                 }
                 short[] samples = new short[Protocol.FRAME_SAMPLES];
                 ByteBuffer packet = Protocol.packet(Protocol.AUDIO, Protocol.SESSION + 4 + samples.length * 2 * 2);
-                int sequence = 0, frames = 0;
+                int frames = 0;
                 while (!stopped) {
+                    if (speaker.needsEchoCancelling() != echo) return true;
                     int have = 0;
                     while (have < samples.length) {
                         int n = record.read(samples, have, samples.length - have);
                         if (n <= 0) {
                             set(State.MIC_ERROR);
-                            return;
+                            return false;
                         }
                         have += n;
                     }
@@ -302,10 +350,10 @@ public final class MicService extends Service {
                     send(packet.array(), packet.position());
                     frames = 0;
                 }
-            } catch (SecurityException | IllegalArgumentException | IllegalStateException e) {
-                set(State.MIC_ERROR);
+                return false;
             } finally {
-                if (record != null) record.release();
+                if (canceler != null) canceler.release();
+                record.release();
             }
         }
 

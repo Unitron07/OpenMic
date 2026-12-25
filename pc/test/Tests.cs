@@ -11,6 +11,7 @@ namespace OpenMic
     /// <summary>
     /// Tests.exe             checks the jitter buffer and the network protocol; no sound devices needed.
     /// Tests.exe cable NAME  also plays a tone into the virtual cable whose devices contain NAME and records it back.
+    /// Tests.exe share FROM TO  plays a tone on output FROM and checks that a copy comes out of output TO.
     /// Tests.exe listen NAME SECONDS  prints the level and main frequency heard on a microphone.
     /// Tests.exe listen-output NAME SECONDS  does the same for whatever an output device is playing.
     /// </summary>
@@ -24,6 +25,7 @@ namespace OpenMic
         {
             if (args.Length == 3 && args[0] == "listen") { Listen(Find(Wasapi.Capture, args[1]), double.Parse(args[2]), false); return 0; }
             if (args.Length == 3 && args[0] == "listen-output") { Listen(Find(Wasapi.Render, args[1]), double.Parse(args[2]), true); return 0; }
+            if (args.Length == 3 && args[0] == "share") { Share(args[1], args[2]); return failures; }
             CleanStream();
             DriftIsAbsorbed(1.0003);
             DriftIsAbsorbed(0.9997);
@@ -32,6 +34,8 @@ namespace OpenMic
             AdaptsToJitter();
             Protocol();
             UsbProtocol();
+            SoundToPhone();
+            Copies();
             Voice();
             Noise();
             if (args.Length == 2 && args[0] == "cable") Cable(args[1]);
@@ -233,7 +237,11 @@ namespace OpenMic
             s.WriteByte((byte)(p.Length >> 8));
             s.WriteByte((byte)p.Length);
             s.Write(p, 0, p.Length);
-            if (p[5] >= 5) return null; // audio, goodbye and info get no answer
+            return p[5] >= 5 ? null : ReadUsb(s); // audio, goodbye and info get no answer
+        }
+
+        static byte[] ReadUsb(NetworkStream s)
+        {
             int n = s.ReadByte() << 8 | s.ReadByte();
             byte[] answer = new byte[n];
             for (int have = 0; have < n;) have += s.Read(answer, have, n - have);
@@ -264,6 +272,161 @@ namespace OpenMic
                 Thread.Sleep(200);
                 Check(r.ConnectedPhone == null, "usb: unplugging ends the session at once");
             }
+        }
+
+        // ---- PC sound ----------------------------------------------------
+
+        static void SoundToPhone()
+        {
+            const int port = 48997;
+            Dictionary<string, string> trusted = new Dictionary<string, string>();
+            trusted[new string('0', 32)] = "Phone";
+            byte[] pcm = new byte[Frame * 4];
+            for (int i = 0; i < pcm.Length; i++) pcm[i] = (byte)i;
+            using (Receiver r = new Receiver(port, trusted))
+            using (UdpClient a = Phone(port))
+            {
+                byte[] session = new byte[8];
+                Array.Copy(Ask(a, Packet(3, new byte[16], Encoding.UTF8.GetBytes("Phone"))), 7, session, 0, 8);
+                a.Client.ReceiveTimeout = 300;
+                byte[] info = Packet(7, session, new byte[] { 80, 0, 0, 25 });
+                a.Send(info, info.Length);
+                Thread.Sleep(50);
+                r.SendSound(pcm);
+                Check(a.Available == 0 && !r.Phone.CanPlay && Ask(a, info)[5] == 0, "sound: not sent to a phone app that cannot play it");
+                info = Packet(7, session, new byte[] { 80, 0, 0, 25, 1 });
+                a.Send(info, info.Length);
+                Thread.Sleep(50);
+                r.SendSound(pcm);
+                IPEndPoint from = null;
+                byte[] got = a.Receive(ref from);
+                bool same = got.Length == 18 + pcm.Length && got[5] == 8;
+                for (int i = 0; same && i < pcm.Length; i++) same = got[18 + i] == pcm[i];
+                for (int i = 0; same && i < 8; i++) same = got[6 + i] == session[i];
+                Check(same, "sound: arrives at the phone unchanged");
+            }
+            using (Receiver r = new Receiver(port, trusted))
+            {
+                // Sound and answers share the USB connection and must not get mixed up.
+                TcpClient c = new TcpClient("127.0.0.1", port);
+                NetworkStream s = c.GetStream();
+                s.ReadTimeout = 2000;
+                byte[] hello = Packet(3, new byte[16], Encoding.UTF8.GetBytes("Phone")), session = new byte[8];
+                Array.Copy(AskUsb(s, hello), 7, session, 0, 8);
+                AskUsb(s, Packet(7, session, new byte[] { 80, 0, 0, 25, 1 }));
+                Thread.Sleep(50);
+                Thread sender = new Thread(delegate() { for (int i = 0; i < 300; i++) { r.SendSound(pcm); Thread.Sleep(1); } });
+                sender.Start();
+                int sounds = 0, answers = 0;
+                for (int i = 0; i < 100; i++)
+                {
+                    byte[] p = AskUsb(s, hello);
+                    while (p[5] == 8) { sounds++; if (p.Length != 18 + pcm.Length) break; p = ReadUsb(s); }
+                    if (p[5] == 4 && p[6] == 1) answers++;
+                    Thread.Sleep(2);
+                }
+                sender.Join();
+                Check(answers == 100 && sounds > 50, "sound: shares the USB connection with the answers (" + sounds + " and " + answers + ")");
+                c.Close();
+            }
+        }
+
+        static void Stereo(float[] b, int frames, ref long at)
+        {
+            for (int i = 0; i < frames; i++, at++)
+            {
+                b[2 * i] = (float)(0.5 * Math.Sin(2 * Math.PI * Tone * at / 48000));
+                b[2 * i + 1] = (float)(0.25 * Math.Sin(2 * Math.PI * 500 * at / 48000));
+            }
+        }
+
+        static void Copies()
+        {
+            foreach (double speed in new double[] { 1.0003, 0.9997 })
+            {
+                CopyBuffer c = new CopyBuffer();
+                List<float> left = new List<float>(), right = new List<float>();
+                float[] b = new float[2048];
+                long at = 0;
+                int deepest = 0;
+                double owed = 0;
+                for (int t = 0; t < 18000; t++) // three minutes, both sides 10 ms at a time
+                {
+                    owed += 480 * speed;
+                    int n = (int)owed;
+                    owed -= n;
+                    Stereo(b, n, ref at);
+                    c.Write(b, n);
+                    c.Read(b, 480);
+                    if (t > 1000) deepest = Math.Max(deepest, c.DepthMs);
+                    if (t > 17500) for (int i = 0; i < 480; i++) { left.Add(b[2 * i]); right.Add(b[2 * i + 1]); }
+                }
+                double l = Power(left, 0, 4800, Tone), r = Power(right, 0, 4800, 500), rough = Roughness(left, 0);
+                Check(c.Underruns <= 1 && deepest <= 40, "copy, clock x" + speed + ": " + c.Underruns + " dropouts, at most " + deepest + " ms waiting");
+                Check(rough < 0.0125 && l > 0.45 && r > 0.23, "copy, clock x" + speed + ": clean, left and right kept apart (" + rough.ToString("F4") + ", " + l.ToString("F2") + ", " + r.ToString("F2") + ")");
+            }
+
+            CopyBuffer d = new CopyBuffer();
+            float[] x = new float[960];
+            long pos = 0;
+            List<float> heard = new List<float>();
+            for (int t = 0; t < 600; t++)
+            {
+                if (t == 200) d.DelayMs = 250;
+                if (t == 400) d.DelayMs = 0;
+                Stereo(x, 480, ref pos);
+                d.Write(x, 480);
+                d.Read(x, 480);
+                if (t == 399) Check(d.DepthMs >= 255 && d.DepthMs <= 300, "copy: delay is applied (" + d.DepthMs + " ms)");
+                if (t > 100) for (int i = 0; i < 480; i++) heard.Add(x[2 * i]);
+            }
+            Check(d.DepthMs < 40, "copy: delay is removed again (" + d.DepthMs + " ms)");
+            Check(Roughness(heard, 0) < 0.14, "copy: changing the delay does not click (" + Roughness(heard, 0).ToString("F4") + ")");
+        }
+
+        static void Share(string fromName, string toName)
+        {
+            AudioDevice from = Find(Wasapi.Render, fromName), to = Find(Wasapi.Render, toName);
+            Environment.SetEnvironmentVariable("OPENMIC_MAIN", fromName);
+            long direct = 0;
+            double normal; // virtual devices are not perfectly clean themselves
+            using (new AudioOutput(to.Id, delegate(float[] b, int n) { Stereo(b, n, ref direct); }, 2))
+            {
+                Thread.Sleep(500);
+                List<float> x = Record(to, 1.5, true);
+                normal = Roughness(x.GetRange(24000, 24000), 0) / Power(x, 24000, 24000, Tone);
+            }
+            Dictionary<string, CopyChoice> choices = new Dictionary<string, CopyChoice>();
+            choices[to.Id] = CopyChoice.Parse("1,100,0");
+            choices[from.Id] = CopyChoice.Parse("1,100,0"); // must be ignored: it would feed back
+            choices[SoundSharer.Phone] = CopyChoice.Parse("1,50,0");
+            int frames = 0, loudest = 0;
+            double phase = 0;
+            AudioOutput.Fill tone = delegate(float[] b, int n)
+            {
+                for (int i = 0; i < n; i++) { b[i] = (float)(0.3 * Math.Sin(phase)); phase += 2 * Math.PI * Tone / 48000; }
+            };
+            using (AudioOutput player = new AudioOutput(from.Id, tone))
+            using (SoundSharer s = new SoundSharer(choices, delegate(byte[] p)
+            {
+                frames++;
+                for (int i = 0; i < p.Length; i += 2) loudest = Math.Max(loudest, Math.Abs((int)BitConverter.ToInt16(p, i)));
+            }))
+            {
+                List<AudioDevice> present = new List<AudioDevice>();
+                present.Add(from);
+                present.Add(to);
+                s.Apply(present, true);
+                Thread.Sleep(2000);
+                List<float> source = Record(from, 1.5, true), copy = Record(to, 1.5, true);
+                double a = Power(source, 24000, 24000, Tone), c = Power(copy, 24000, 24000, Tone), rough = Roughness(copy.GetRange(24000, 24000), 0);
+                Check(a > 0.02 && Math.Abs(c / a - 1) < 0.1, "share: \"" + to.Name + "\" plays the same sound (" + a.ToString("F3") + " and " + c.ToString("F3") + ")");
+                Check(rough / c < normal * 1.3 + 0.005, "share: the copy is as clean as playing directly (" + (rough / c).ToString("F3") + " and " + normal.ToString("F3") + ")");
+                Check(frames > 800 && Math.Abs(loudest / 32768.0 / a - 0.25) < 0.03, "share: the phone gets " + frames + " frames at a quarter of the level (" + (loudest / 32768.0 / a).ToString("F2") + ")");
+                Console.WriteLine("      " + s.Describe(to.Id));
+                Check(s.Error(from.Id) == null && s.Error(to.Id) == null, "share: no device errors");
+            }
+            Environment.SetEnvironmentVariable("OPENMIC_MAIN", null);
         }
 
         // ---- Voice processing --------------------------------------------
@@ -345,14 +508,6 @@ namespace OpenMic
         }
 
         // ---- Real devices ------------------------------------------------
-
-        [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-        interface IAudioCaptureClient
-        {
-            [PreserveSig] int GetBuffer(out IntPtr data, out int frames, out int flags, out long devicePosition, out long qpc);
-            void ReleaseBuffer(int frames);
-            int GetNextPacketSize();
-        }
 
         static AudioDevice Find(int flow, string name)
         {

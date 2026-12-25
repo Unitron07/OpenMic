@@ -68,6 +68,16 @@ namespace OpenMic
             f.BytesPerSecond = (uint)(rate * channels * 2);
             return f;
         }
+
+        public static WaveFormat Float(int rate, int channels)
+        {
+            WaveFormat f = Pcm16(rate, channels);
+            f.Tag = 3;
+            f.BitsPerSample = 32;
+            f.BlockAlign *= 2;
+            f.BytesPerSecond *= 2;
+            return f;
+        }
     }
 
     [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -123,16 +133,29 @@ namespace OpenMic
         void ReleaseBuffer(int frames, int flags);
     }
 
+    [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioCaptureClient
+    {
+        [PreserveSig] int GetBuffer(out IntPtr data, out int frames, out int flags, out long position, out long time);
+        void ReleaseBuffer(int frames);
+        int GetNextPacketSize();
+    }
+
     public sealed class AudioDevice
     {
         public string Id, Name;
+        /// <summary>Real headphones or speakers: not a virtual cable, and not the call-quality twin of a Bluetooth headset.</summary>
+        public bool Real;
+
+        /// <summary>VB-CABLE's normal input, including the extra cables A to D. Not its 16-channel twin.</summary>
+        public bool IsCable { get { return System.Text.RegularExpressions.Regex.IsMatch(Name, @"^CABLE(-[A-D])? Input\b"); } }
         public override string ToString() { return Name; }
     }
 
     static class Wasapi
     {
         public const int Render = 0, Capture = 1;
-        public const uint EventCallback = 0x00040000, AutoConvert = 0x80000000, GoodResampler = 0x08000000;
+        public const uint EventCallback = 0x00040000, Loopback = 0x00020000, AutoConvert = 0x80000000, GoodResampler = 0x08000000;
 
         public static List<AudioDevice> List(int flow)
         {
@@ -144,10 +167,7 @@ namespace OpenMic
                 try
                 {
                     IMMDevice d = all.Item(i);
-                    AudioDevice a = new AudioDevice();
-                    a.Id = d.GetId();
-                    a.Name = FriendlyName(d);
-                    result.Add(a);
+                    result.Add(Describe(d));
                 }
                 catch (COMException) { } // unplugged while listing
             }
@@ -160,21 +180,35 @@ namespace OpenMic
             try
             {
                 IMMDevice d = ((IMMDeviceEnumerator)new MMDeviceEnumeratorCom()).GetDefaultAudioEndpoint(Render, 1);
-                AudioDevice a = new AudioDevice();
-                a.Id = d.GetId();
-                a.Name = FriendlyName(d);
-                return a;
+                return Describe(d);
             }
             catch (COMException) { return null; }
         }
 
-        static string FriendlyName(IMMDevice device)
+        /// <summary>The output whose sound is shared: the default one, or for tests the one named in OPENMIC_MAIN.</summary>
+        public static AudioDevice MainOutput()
+        {
+            string name = Environment.GetEnvironmentVariable("OPENMIC_MAIN");
+            return string.IsNullOrEmpty(name) ? DefaultOutput() : List(Render).Find(delegate(AudioDevice d) { return d.Name.Contains(name); });
+        }
+
+        static AudioDevice Describe(IMMDevice d)
+        {
+            AudioDevice a = new AudioDevice();
+            a.Id = d.GetId();
+            a.Name = Text(d, 14) ?? "Unknown device";
+            string bus = Text(d, 24); // what the driver hangs on: USB, HDAUDIO, BTHENUM, or ROOT for software
+            a.Real = bus != "ROOT" && bus != "BTHHFENUM";
+            return a;
+        }
+
+        static string Text(IMMDevice device, int property)
         {
             PropertyKey key = new PropertyKey();
             key.FormatId = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
-            key.PropertyId = 14;
+            key.PropertyId = property;
             PropVariant v = device.OpenPropertyStore(0).GetValue(ref key);
-            try { return v.Type == 31 ? Marshal.PtrToStringUni(v.Value) : "Unknown device"; }
+            try { return v.Type == 31 ? Marshal.PtrToStringUni(v.Value) : null; }
             finally { PropVariantClear(ref v); }
         }
 
@@ -190,21 +224,24 @@ namespace OpenMic
         public static extern IntPtr AvSetMmThreadCharacteristics(string task, ref int index);
     }
 
-    /// <summary>Plays mono float samples from a callback into one output device, reopening it if it goes away.</summary>
+    /// <summary>Plays mono or stereo float samples from a callback into one output device, reopening it if it goes away.</summary>
     public sealed class AudioOutput : IDisposable
     {
+        /// <param name="count">Frames: with stereo, twice as many values.</param>
         public delegate void Fill(float[] buffer, int count);
 
         readonly string deviceId;
         readonly Fill fill;
+        readonly int channels;
         readonly ManualResetEvent stop = new ManualResetEvent(false);
         readonly Thread thread;
         volatile string error;
 
         public string Error { get { return error; } }
 
-        public AudioOutput(string deviceId, Fill fill)
+        public AudioOutput(string deviceId, Fill fill, int channels = 1)
         {
+            this.channels = channels;
             this.deviceId = deviceId;
             this.fill = fill;
             thread = new Thread(Run);
@@ -249,7 +286,7 @@ namespace OpenMic
                     Guid iid = typeof(IAudioRenderClient).GUID;
                     IAudioRenderClient render = (IAudioRenderClient)client.GetService(ref iid);
 
-                    float[] mono = new float[queue], wide = new float[queue * 2];
+                    float[] samples = new float[queue * channels], wide = new float[queue * 2];
                     short[] narrow = new short[queue * 2];
                     WaitHandle[] waits = new WaitHandle[] { stop, ready };
                     client.Start();
@@ -260,12 +297,12 @@ namespace OpenMic
                         int free = queue - client.GetCurrentPadding();
                         if (free > 0)
                         {
-                            fill(mono, free);
-                            for (int i = 0; i < free; i++)
+                            fill(samples, free);
+                            for (int i = 0; i < free * 2; i++)
                             {
-                                float v = Math.Max(-1f, Math.Min(1f, mono[i]));
-                                if (floats) wide[2 * i] = wide[2 * i + 1] = v;
-                                else narrow[2 * i] = narrow[2 * i + 1] = (short)(v * 32767f);
+                                float v = Math.Max(-1f, Math.Min(1f, samples[channels == 2 ? i : i / 2]));
+                                if (floats) wide[i] = v;
+                                else narrow[i] = (short)(v * 32767f);
                             }
                             IntPtr p = render.GetBuffer(free);
                             if (floats) Marshal.Copy(wide, 0, p, free * 2);

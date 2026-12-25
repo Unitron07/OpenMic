@@ -14,6 +14,7 @@ namespace OpenMic
     {
         public float? PingMs;
         public int? SignalDbm, BatteryPercent;
+        public bool CanPlay; // understands Sound packets
     }
 
     /// <summary>Network side: answers discovery, pairs phones and feeds audio to the jitter buffer. See docs/PROTOCOL.md.</summary>
@@ -26,7 +27,7 @@ namespace OpenMic
         const int OldAudioPacketSize = AudioPacketSize + FrameBytes; // version 1.0 sent two frames at a time
         const int TimeoutMs = 3000;
 
-        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6, Info = 7;
+        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6, Info = 7, Sound = 8;
         const byte Pending = 0, Accepted = 1, Denied = 2, Busy = 3;
 
         /// <summary>Where packets come from and answers go: a UDP address, or a TCP connection over USB.</summary>
@@ -78,7 +79,8 @@ namespace OpenMic
             usbListener = new TcpListener(IPAddress.Loopback, port);
             KeepPrivate(usbListener.Server);
             try { usbListener.Start(); }
-            catch (SocketException) { usbListener = null; return; }
+            catch (SocketException) { usbListener = null; StartSound(); return; }
+            StartSound();
             Thread usb = new Thread(AcceptUsb);
             usb.IsBackground = true;
             usb.Name = "USB connections";
@@ -257,6 +259,7 @@ namespace OpenMic
                         if (p[o] <= 100) next.BatteryPercent = p[o];
                         if ((sbyte)p[o + 1] < 0) next.SignalDbm = (sbyte)p[o + 1];
                         if (ping != 0xFFFF) next.PingMs = ping / 10f;
+                        next.CanPlay = n > o + 4 && (p[o + 4] & 1) != 0; // missing before version 1.4
                         info = next;
                     }
                     break;
@@ -333,16 +336,69 @@ namespace OpenMic
                 framed[0] = (byte)(p.Length >> 8);
                 framed[1] = (byte)p.Length;
                 Array.Copy(p, 0, framed, 2, p.Length);
-                to.Usb.GetStream().Write(framed, 0, framed.Length); // only ever called from this connection's own thread
+                lock (to.Usb) to.Usb.GetStream().Write(framed, 0, framed.Length); // answers and sound come from different threads
             }
             catch (SocketException) { }
             catch (IOException) { }
             catch (InvalidOperationException) { }
         }
 
+        // ---- PC sound for the phone --------------------------------------
+
+        // Has its own thread, so that a slow connection cannot hold up the PC's other outputs.
+        readonly Queue<byte[]> soundQueue = new Queue<byte[]>();
+        uint soundSequence;
+
+        /// <summary>Sends 5 ms of 16-bit stereo to the connected phone. Returns at once; drops it if the connection is stuck.</summary>
+        public void SendSound(byte[] frame)
+        {
+            lock (soundQueue)
+            {
+                if (soundQueue.Count >= 40) soundQueue.Clear();
+                soundQueue.Enqueue(frame);
+                Monitor.Pulse(soundQueue);
+            }
+        }
+
+        void StartSound()
+        {
+            Thread t = new Thread(RunSound);
+            t.IsBackground = true;
+            t.Name = "Sound to phone";
+            t.Priority = ThreadPriority.AboveNormal;
+            t.Start();
+        }
+
+        void RunSound()
+        {
+            while (true)
+            {
+                byte[] frame;
+                lock (soundQueue)
+                {
+                    while (soundQueue.Count == 0 && !closing) Monitor.Wait(soundQueue);
+                    if (closing) return;
+                    frame = soundQueue.Dequeue();
+                }
+                byte[] body = new byte[SessionSize + 4 + frame.Length];
+                Peer to;
+                lock (gate)
+                {
+                    if (!Active() || !info.CanPlay) continue;
+                    to = activeEnd;
+                    Array.Copy(session, body, SessionSize);
+                }
+                uint seq = soundSequence++;
+                for (int i = 0; i < 4; i++) body[SessionSize + i] = (byte)(seq >> (24 - 8 * i));
+                Array.Copy(frame, 0, body, SessionSize + 4, frame.Length);
+                Send(to, Sound, body);
+            }
+        }
+
         public void Dispose()
         {
             closing = true;
+            lock (soundQueue) Monitor.PulseAll(soundQueue);
             socket.Close();
             if (usbListener != null) usbListener.Stop();
             thread.Join(1000);

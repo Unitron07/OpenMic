@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OpenMic")]
 [assembly: AssemblyProduct("OpenMic")]
 [assembly: AssemblyDescription("Use your phone as a microphone on your PC")]
-[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyVersion("1.4.0.0")]
 
 namespace OpenMic
 {
@@ -22,6 +22,7 @@ namespace OpenMic
         public int Eq;
         public bool LowCut = true, EvenOut, SoftenS, Denoise, Usb;
         public bool StartMinimized = true, CloseToTray;
+        public Dictionary<string, CopyChoice> Copies = new Dictionary<string, CopyChoice>(); // by output ID, or "phone"
         public Dictionary<string, string> Phones = new Dictionary<string, string>();
 
         static string FilePath
@@ -59,6 +60,7 @@ namespace OpenMic
                     else if (key == "usb") s.Usb = value == "1";
                     // Version 1.0 stored a percentage.
                     else if (key == "volume" && int.TryParse(value, out number)) s.GainDb = (int)Math.Round(VoiceChain.Decibels(number / 100f));
+                    else if (key.StartsWith("copy.")) s.Copies[key.Substring(5)] = CopyChoice.Parse(value);
                     else if (key.StartsWith("phone.")) s.Phones[key.Substring(6)] = value;
                 }
             }
@@ -81,6 +83,7 @@ namespace OpenMic
             b.AppendLine("startminimized=" + (StartMinimized ? 1 : 0));
             b.AppendLine("closetotray=" + (CloseToTray ? 1 : 0));
             b.AppendLine("usb=" + (Usb ? 1 : 0));
+            foreach (KeyValuePair<string, CopyChoice> c in Copies) b.AppendLine("copy." + c.Key + "=" + c.Value);
             foreach (KeyValuePair<string, string> p in Phones) b.AppendLine("phone." + p.Key + "=" + p.Value);
             try
             {

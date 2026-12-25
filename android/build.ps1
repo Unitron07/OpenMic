@@ -1,5 +1,8 @@
 # Builds dist\OpenMic.apk with the Android SDK tools and a JDK. No Gradle needed.
 # Needs: JDK 17 or newer, and an Android SDK with platform 36 and build-tools 36.0.0.
+#   .\android\build.ps1          build
+#   .\android\build.ps1 -Test    build, then test the sound buffer on this PC
+param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 
 $sdk = @($env:ANDROID_HOME, $env:ANDROID_SDK_ROOT, "$env:LOCALAPPDATA\Android\Sdk") | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
@@ -40,3 +43,9 @@ Invoke-Tool "$tools\zipalign.exe" @('-f', '4', "$build\app.zip", "$build\aligned
 Invoke-Tool 'java' @('-jar', "$tools\lib\apksigner.jar", 'sign', '--ks', $key, '--ks-pass', 'pass:openmic', '--out', "$dist\OpenMic.apk", "$build\aligned.apk")
 Remove-Item "$dist\OpenMic.apk.idsig" -ErrorAction SilentlyContinue
 Write-Host "Built $dist\OpenMic.apk"
+
+if ($Test) {
+    New-Item -ItemType Directory -Force "$build\test" | Out-Null
+    Invoke-Tool 'javac' @('-encoding', 'UTF-8', '-classpath', "$build\classes", '-d', "$build\test", "$PSScriptRoot\test\org\openmic\app\JitterBufferTest.java")
+    Invoke-Tool 'java' @('-cp', "$build\classes;$build\test", 'org.openmic.app.JitterBufferTest')
+}

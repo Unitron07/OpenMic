@@ -66,6 +66,11 @@ namespace OpenMic
         readonly LevelRing ring = new LevelRing();
         readonly IconButton gear = new IconButton(IconButton.Gear, "Settings");
         readonly SettingsPage page;
+        readonly IconButton speaker = new IconButton(IconButton.Speaker, "Sound");
+        readonly SoundPage soundPage;
+        readonly SoundSharer sharer;
+        List<AudioDevice> real = new List<AudioDevice>();
+        bool phoneCanPlay;
         readonly System.Threading.EventWaitHandle showRequest; // set when the program is started a second time
         bool startHidden, exiting;
         readonly NotifyIcon tray = new NotifyIcon();
@@ -141,7 +146,13 @@ namespace OpenMic
             page.ResetVoice += delegate { ResetVoice(); };
             gear.Click += delegate { page.Open(); };
 
-            Controls.AddRange(new Control[] { page, gear, ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
+            sharer = new SoundSharer(settings.Copies, receiver.SendSound);
+            soundPage = new SoundPage(settings, sharer, S, status.Font);
+            soundPage.Closed += delegate { soundPage.Visible = false; settings.Save(); speaker.Focus(); };
+            soundPage.Changed += delegate { ApplySound(); };
+            speaker.Click += delegate { ApplySound(); soundPage.Open(); };
+
+            Controls.AddRange(new Control[] { page, soundPage, gear, speaker, ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
                 eqLabel, eq, denoise, lowCut, evenOut, softenS, usbToggle, usbText, listen, record, stats });
 
             gain.Value = settings.GainDb;
@@ -269,7 +280,9 @@ namespace OpenMic
 
             Size wanted = new Size(right + width + margin, height);
             if (ClientSize != wanted) ClientSize = wanted;
+            speaker.SetBounds(S(60), S(20), S(36), S(36));
             page.SetBounds(0, 0, wanted.Width, wanted.Height);
+            soundPage.SetBounds(0, 0, wanted.Width, wanted.Height);
         }
 
         [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
@@ -335,10 +348,10 @@ namespace OpenMic
         /// <summary>The normal Windows output, or null after telling the user why it cannot be used.</summary>
         AudioDevice Speakers(string title)
         {
-            AudioDevice speakers = Wasapi.DefaultOutput();
+            AudioDevice speakers = Wasapi.MainOutput();
             string problem = null;
             if (speakers == null) problem = "Windows has no speakers or headphones to play on.";
-            else if (speakers.Name.StartsWith("CABLE"))
+            else if (speakers.IsCable)
                 problem = "Windows is using VB-CABLE as its speakers. Choose your headphones as the Windows output first.";
             if (problem == null) return speakers;
             MessageBox.Show(this, problem, title);
@@ -408,6 +421,7 @@ namespace OpenMic
                 monitor = new AudioOutput(speakers.Id, monitorAudio.Read);
             }
             listen.Text = "Stop listening";
+            ApplySound();
         }
 
         void StopMonitor()
@@ -417,6 +431,7 @@ namespace OpenMic
             monitor.Dispose();
             monitor = null;
             listen.Text = "Hear yourself";
+            ApplySound();
         }
 
         void ApplyVoice()
@@ -443,17 +458,14 @@ namespace OpenMic
 
         // ---- Devices -----------------------------------------------------
 
-        /// <summary>VB-CABLE's normal input, including the extra cables A to D. Not its 16-channel twin.</summary>
-        static bool IsCable(AudioDevice d)
-        {
-            return System.Text.RegularExpressions.Regex.IsMatch(d.Name, @"^CABLE(-[A-D])? Input\b");
-        }
-
         void RefreshDevices()
         {
             List<AudioDevice> list;
-            try { list = Wasapi.List(Wasapi.Render).FindAll(IsCable); }
+            try { list = Wasapi.List(Wasapi.Render); }
             catch (COMException) { return; } // Windows audio service restarting
+            real = list.FindAll(delegate(AudioDevice d) { return d.Real; });
+            list = list.FindAll(delegate(AudioDevice d) { return d.IsCable; });
+            ApplySound();
 
             string signature = "";
             foreach (AudioDevice d in list) signature += d.Id + d.Name + "|";
@@ -476,6 +488,13 @@ namespace OpenMic
             AudioDevice now = devices.SelectedItem as AudioDevice;
             if ((now == null ? null : now.Id) != (current == null ? null : current.Id)) OpenOutput();
             UpdateHint();
+        }
+
+        void ApplySound()
+        {
+            // While hearing yourself, the phone would play your voice into its own microphone, and howl.
+            sharer.Apply(real, phoneCanPlay && monitor == null);
+            soundPage.Show(real, receiver.ConnectedPhone, phoneCanPlay);
         }
 
         void DeviceChosen()
@@ -507,6 +526,8 @@ namespace OpenMic
             string oldText = status.Text + detail.Text + pairText.Text + usbText.Text;
             bool oldPair = showPair;
             connected = phone != null;
+            bool canPlay = phone != null && receiver.Phone.CanPlay;
+            if (canPlay != phoneCanPlay) { phoneCanPlay = canPlay; ApplySound(); }
             if (phone == null && recording) StopTest();
             UpdateRecordButton();
             UpdateNoise();
@@ -520,7 +541,7 @@ namespace OpenMic
             if (pending != null)
             {
                 Set(pairText, "\"" + pending + "\" wants to connect");
-                if (!showPair) { pairPanel.Visible = showPair = true; page.Visible = false; Restore(); }
+                if (!showPair) { pairPanel.Visible = showPair = true; page.Visible = soundPage.Visible = false; Restore(); }
             }
             else if (showPair) pairPanel.Visible = showPair = false;
 
@@ -706,6 +727,7 @@ namespace OpenMic
             tray.Visible = false;
             StopTest();
             StopMonitor();
+            sharer.Dispose();
             if (output != null) output.Dispose();
             settings.Save();
             base.OnFormClosed(e);
