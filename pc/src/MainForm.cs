@@ -183,7 +183,7 @@ namespace OpenMic
             menu.Items.Add("Exit", null, delegate { exiting = true; Close(); });
             foreach (ToolStripItem item in menu.Items) item.ForeColor = Theme.Text;
             menu.BackColor = Theme.Surface;
-            menu.Renderer = new ToolStripProfessionalRenderer(new DarkMenu());
+            menu.Renderer = new DarkMenu();
             tray.ContextMenuStrip = menu;
 
             RefreshDevices();
@@ -307,16 +307,6 @@ namespace OpenMic
             DwmSetWindowAttribute(Handle, 35, ref caption, 4); // same colour as the window (Windows 11)
             SetWindowTheme(devices.Handle, "DarkMode_CFD", null);
             SetWindowTheme(eq.Handle, "DarkMode_CFD", null);
-        }
-
-        sealed class DarkMenu : ProfessionalColorTable
-        {
-            public override Color ToolStripDropDownBackground { get { return Theme.Surface; } }
-            public override Color MenuBorder { get { return Theme.Raised; } }
-            public override Color MenuItemBorder { get { return Theme.Raised; } }
-            public override Color MenuItemSelected { get { return Theme.Raised; } }
-            public override Color MenuItemSelectedGradientBegin { get { return Theme.Raised; } }
-            public override Color MenuItemSelectedGradientEnd { get { return Theme.Raised; } }
         }
 
         // ---- Audio -------------------------------------------------------
@@ -505,7 +495,8 @@ namespace OpenMic
         {
             // While hearing yourself, the phone would play your voice into its own microphone, and howl.
             sharer.Apply(real, phoneCanPlay && monitor == null);
-            soundPage.Show(real, receiver.ConnectedPhone, phoneCanPlay);
+            PhoneInfo info = receiver.Phone ?? new PhoneInfo();
+            soundPage.Show(real, receiver.ConnectedPhone, phoneCanPlay, receiver.OverUsb ? Link.Usb : info.SignalDbm != null ? Link.WiFi : Link.Unknown, info.BatteryPercent);
         }
 
         void DeviceChosen()
@@ -739,6 +730,7 @@ namespace OpenMic
             tray.Visible = false;
             StopTest();
             StopMonitor();
+            soundPage.Unmute();
             sharer.Dispose();
             if (output != null) output.Dispose();
             settings.Save();

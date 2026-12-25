@@ -9,6 +9,7 @@ pc/src/UsbLink.cs        USB cable mode, through adb
 pc/src/Wasapi.cs         Windows audio devices and output
 pc/src/SystemSound.cs    captures the PC's sound and copies it to other outputs and the phone
 pc/src/SoundPage.cs      the Speaker tab
+pc/src/Connections.cs    how outputs are connected, Bluetooth battery and disconnecting
 pc/src/MainForm.cs       window and tray icon
 pc/src/SettingsPage.cs   settings page behind the gear
 pc/src/Startup.cs        starting with Windows

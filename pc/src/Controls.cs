@@ -239,6 +239,65 @@ namespace OpenMic
         }
     }
 
+    /// <summary>Small symbols for how a device is connected and how full its battery is.</summary>
+    static class Symbols
+    {
+        public static void Draw(Graphics g, Link link, float x, float y, float size, Color color)
+        {
+            if (link == Link.Bluetooth) Glyph(g, "\uE702", x, y, size, color);
+            else if (link == Link.Usb) Glyph(g, "\uE88E", x, y, size, color);
+            else if (link == Link.WiFi) Glyph(g, "\uE701", x, y, size, color);
+            else if (link == Link.Jack || link == Link.Display)
+            {
+                // The icon font has neither, so these are drawn in a box of 16 x 16.
+                GraphicsState saved = g.Save();
+                g.TranslateTransform(x, y);
+                g.ScaleTransform(size / 16f, size / 16f);
+                using (Brush b = new SolidBrush(color))
+                using (Pen p = new Pen(color, 1.4f))
+                {
+                    if (link == Link.Jack)
+                    {
+                        g.FillPolygon(b, new PointF[] { new PointF(8, 0), new PointF(9.6f, 2), new PointF(9.6f, 7), new PointF(6.4f, 7), new PointF(6.4f, 2) });
+                        g.FillRectangle(b, 5, 8, 6, 5);
+                        g.DrawLine(p, 8, 13, 8, 16);
+                    }
+                    else
+                    {
+                        g.DrawPolygon(p, new PointF[] { new PointF(1, 4), new PointF(15, 4), new PointF(15, 9), new PointF(12.5f, 12), new PointF(3.5f, 12), new PointF(1, 9) });
+                        g.DrawLine(p, 4.5f, 7.5f, 11.5f, 7.5f);
+                    }
+                }
+                g.Restore(saved);
+            }
+        }
+
+        public static void Battery(Graphics g, int percent, float x, float y, float size, Color color)
+        {
+            Glyph(g, percent >= 95 ? "\uE83F" : ((char)(0xE850 + percent / 10)).ToString(), x, y, size, color);
+        }
+
+        static void Glyph(Graphics g, string symbol, float x, float y, float size, Color color)
+        {
+            using (Font f = new Font("Segoe MDL2 Assets", size, GraphicsUnit.Pixel))
+                TextRenderer.DrawText(g, symbol, f, new Point((int)x, (int)y), color, TextFormatFlags.NoPadding);
+        }
+    }
+
+    /// <summary>Right-click menus in the colours of the window.</summary>
+    sealed class DarkMenu : ToolStripProfessionalRenderer
+    {
+        public DarkMenu() : base(new Colors()) { RoundedEdges = false; }
+
+        sealed class Colors : ProfessionalColorTable
+        {
+            public override Color ToolStripDropDownBackground { get { return Theme.Raised; } }
+            public override Color MenuBorder { get { return Theme.Quiet; } }
+            public override Color MenuItemBorder { get { return Theme.Quiet; } }
+            public override Color MenuItemSelected { get { return Theme.Quiet; } }
+        }
+    }
+
     /// <summary>One of the tabs at the top of the window. Being a radio button, it works with the arrow keys.</summary>
     sealed class TabButton : RadioButton
     {

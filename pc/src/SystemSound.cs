@@ -243,7 +243,7 @@ namespace OpenMic
         readonly float[] line = new float[48000 * 2];
         int lineAt, frameAt;
         byte[] frame = new byte[JitterBuffer.FrameSamples * 4];
-        /// <summary>Silences every copy, but not the PC itself.</summary>
+        /// <summary>Silences every copy. The Windows output is muted separately.</summary>
         public volatile bool Muted;
         volatile CopyChoice phone; // null while nothing goes to the phone
 

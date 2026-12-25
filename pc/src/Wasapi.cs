@@ -148,6 +148,8 @@ namespace OpenMic
         public bool Real;
         /// <summary>Windows' "form factor": 1 speakers, 3 headphones, 5 headset, 8 digital, 9 monitor or TV.</summary>
         public int Shape;
+        /// <summary>What the driver hangs on: USB, HDAUDIO, BTHENUM, or ROOT for software.</summary>
+        public string Bus = "";
 
         /// <summary>VB-CABLE's normal input, including the extra cables A to D. Not its 16-channel twin.</summary>
         public bool IsCable { get { return System.Text.RegularExpressions.Regex.IsMatch(Name, @"^CABLE(-[A-D])? Input\b"); } }
@@ -199,9 +201,9 @@ namespace OpenMic
             AudioDevice a = new AudioDevice();
             a.Id = d.GetId();
             a.Name = Text(d, 14) ?? "Unknown device";
-            string bus = Text(d, 24); // what the driver hangs on: USB, HDAUDIO, BTHENUM, or ROOT for software
+            a.Bus = Text(d, 24) ?? "";
             a.Shape = Shape(d);
-            a.Real = bus != "ROOT" && bus != "BTHHFENUM";
+            a.Real = a.Bus != "" && a.Bus != "ROOT" && a.Bus != "BTHHFENUM";
             return a;
         }
 
@@ -240,6 +242,123 @@ namespace OpenMic
     interface IAudioMeterInformation
     {
         float GetPeakValue();
+    }
+
+    [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioEndpointVolume
+    {
+        void RegisterControlChangeNotify(IntPtr notify);
+        void UnregisterControlChangeNotify(IntPtr notify);
+        int GetChannelCount();
+        void SetMasterVolumeLevel(float decibels, IntPtr context);
+        void SetMasterVolumeLevelScalar(float level, IntPtr context);
+        float GetMasterVolumeLevel();
+        float GetMasterVolumeLevelScalar();
+        void SetChannelVolumeLevel(int channel, float decibels, IntPtr context);
+        void SetChannelVolumeLevelScalar(int channel, float level, IntPtr context);
+        float GetChannelVolumeLevel(int channel);
+        float GetChannelVolumeLevelScalar(int channel);
+        void SetMute([MarshalAs(UnmanagedType.Bool)] bool mute, IntPtr context);
+        [return: MarshalAs(UnmanagedType.Bool)] bool GetMute();
+    }
+
+    /// <summary>
+    /// Not documented by Microsoft, but unchanged since Windows 7 and what other output switchers use as well.
+    /// Only the last method is called; the others keep it in the right place.
+    /// </summary>
+    [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPolicyConfig
+    {
+        void GetMixFormat();
+        void GetDeviceFormat();
+        void ResetDeviceFormat();
+        void SetDeviceFormat();
+        void GetProcessingPeriod();
+        void SetProcessingPeriod();
+        void GetShareMode();
+        void SetShareMode();
+        void GetPropertyValue();
+        void SetPropertyValue();
+        void SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+    }
+
+    [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")]
+    class PolicyConfigCom { }
+
+    static class WindowsOutput
+    {
+        /// <summary>Makes this the output Windows uses, for normal sound and for calls.</summary>
+        /// <returns>False if Windows did not accept it.</returns>
+        public static bool Choose(string id)
+        {
+            try
+            {
+                IPolicyConfig policy = (IPolicyConfig)new PolicyConfigCom();
+                for (int role = 0; role < 3; role++) policy.SetDefaultEndpoint(id, role);
+                Marshal.ReleaseComObject(policy);
+                return true;
+            }
+            catch (COMException) { return false; }
+            catch (InvalidCastException) { return false; }
+        }
+    }
+
+    /// <summary>The volume and mute that Windows itself shows for an output.</summary>
+    sealed class WindowsVolume
+    {
+        string openId;
+        IAudioEndpointVolume volume;
+
+        /// <summary>Chooses the output. Null for none.</summary>
+        public void Open(string id)
+        {
+            if (id == openId) return;
+            Close();
+            if (id == null) return;
+            try
+            {
+                Guid iid = typeof(IAudioEndpointVolume).GUID;
+                volume = (IAudioEndpointVolume)((IMMDeviceEnumerator)new MMDeviceEnumeratorCom()).GetDevice(id).Activate(ref iid, 23, IntPtr.Zero);
+                openId = id;
+            }
+            catch (COMException) { } // unplugged
+        }
+
+        void Close()
+        {
+            if (volume != null) Marshal.ReleaseComObject(volume);
+            volume = null;
+            openId = null;
+        }
+
+        /// <returns>False if the output is gone.</returns>
+        public bool Read(out int percent, out bool mute)
+        {
+            percent = 0;
+            mute = false;
+            if (volume == null) return false;
+            try
+            {
+                percent = (int)Math.Round(volume.GetMasterVolumeLevelScalar() * 100);
+                mute = volume.GetMute();
+                return true;
+            }
+            catch (COMException) { Close(); return false; }
+        }
+
+        public void SetPercent(int percent)
+        {
+            if (volume == null) return;
+            try { volume.SetMasterVolumeLevelScalar(percent / 100f, IntPtr.Zero); }
+            catch (COMException) { Close(); }
+        }
+
+        public void SetMute(bool mute)
+        {
+            if (volume == null) return;
+            try { volume.SetMute(mute, IntPtr.Zero); }
+            catch (COMException) { Close(); }
+        }
     }
 
     /// <summary>Reads how loud an output is at the moment. Costs almost nothing, as Windows measures this anyway.</summary>

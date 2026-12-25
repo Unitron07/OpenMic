@@ -43,16 +43,20 @@ Tap the ring in either app to mute. Minimising the PC window hides it next to th
 
 ## PC sound on the phone and on more headphones
 
-Open the **Speaker** tab in the PC window. Windows keeps playing on its normal output, and you can switch on copies:
+Open the **Speaker** tab in the PC window. Your main device, the one chosen in Windows, comes first. Its volume and
+switch are the Windows volume and mute. Below it you can switch on copies:
 
 - **Your phone.** Without headphones on the phone, Android's echo cancellation keeps the PC's sound out of the
   microphone, and the phone plays it in call quality. With headphones it plays in full quality.
 - **Any other headphones or speakers** connected to the PC.
 
-The ring shows what the PC is playing; click it to mute the copies without muting the PC.
+The ring shows what the PC is playing; click it to mute everything. Small symbols show how each
+device is connected, and the battery if it reports one.
 
-Each has its own volume and a delay, shown while it is switched on. Copies play slightly later than the normal output, and Bluetooth adds more. To line
-two up, make the slowest one the Windows output and delay the others.
+Double-click a device to make it the main one. Right-click for the same, and to disconnect Bluetooth devices.
+
+Each copy has its own volume and delay, shown while it is switched on. Copies play slightly later than the
+main device, and Bluetooth adds more. To line two up, make the slowest one the main device and delay the others.
 
 To use the phone only as a speaker, turn off *Use microphone* in the phone app before connecting.
 
