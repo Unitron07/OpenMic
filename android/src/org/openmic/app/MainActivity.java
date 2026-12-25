@@ -48,6 +48,8 @@ public final class MainActivity extends Activity {
     private final Map<String, Long> seen = new HashMap<>();
     private Discovery discovery;
     private boolean wasLive, screenHeld;
+    /** Connects by itself once each time the app is opened, so that Stop means stop. */
+    private boolean mayConnect;
 
     private LinearLayout pickView, liveView, pcList;
     private TextView searching, liveTitle, liveDetail;
@@ -85,6 +87,7 @@ public final class MainActivity extends Activity {
         });
         pickView.addView(mic, spaced(16));
         pickView.addView(noise, spaced(0));
+        pickView.addView(option("Connect automatically", "auto", false), spaced(0));
         root.addView(pickView);
 
         liveView = column();
@@ -135,6 +138,23 @@ public final class MainActivity extends Activity {
         });
         setContentView(scroll);
         showPcs();
+        mayConnect = saved == null;
+    }
+
+    /** The app's icon was tapped while it was already open in the background. */
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        mayConnect = true;
+    }
+
+    private void connectAutomatically() {
+        if (!mayConnect || !MicService.preferences(this).getBoolean("auto", false)) return;
+        String last = MicService.preferences(this).getString("last", null);
+        for (Map.Entry<String, String> e : found.entrySet()) { // the cable comes first
+            if (!e.getValue().equals(last)) continue;
+            connect(e.getValue(), e.getKey());
+            return;
+        }
     }
 
     @Override protected void onStart() {
@@ -179,8 +199,10 @@ public final class MainActivity extends Activity {
         if (!live) {
             long now = SystemClock.elapsedRealtime();
             if (found.keySet().removeIf(address -> now - seen.get(address) > 7000)) showPcs();
+            connectAutomatically();
             return;
         }
+        mayConnect = false;
 
         String pc = MicService.pcName, title, detail;
         switch (s) {
@@ -191,6 +213,7 @@ public final class MainActivity extends Activity {
                 break;
             case WAITING_FOR_APPROVAL: title = "Waiting for approval"; detail = "Click Allow on " + pc; break;
             case BLOCKED: title = "Blocked"; detail = pc + " refused this phone"; break;
+            case PC_CHANGED: title = "PC not recognized"; detail = "Remove " + pc + " from the list to pair again"; break;
             case BUSY: title = "PC is busy"; detail = "Another phone is connected to " + pc; break;
             case MIC_ERROR: title = "Microphone unavailable"; detail = "Another app may be using it"; break;
             default: title = "Connecting"; detail = pc;
@@ -208,7 +231,7 @@ public final class MainActivity extends Activity {
         Map<String, String> known = KnownPcs.all(this);
         for (Map.Entry<String, String> e : found.entrySet()) {
             boolean cable = e.getKey().equals(Link.USB);
-            addPc(e.getValue(), e.getKey(), cable ? "USB" : null, R.color.live, R.color.on_live, known.containsKey(e.getKey()));
+            addPc(e.getValue(), e.getKey(), cable ? "USB" : null, R.color.live, R.color.on_live, known.containsValue(e.getValue()));
         }
         boolean waiting = false;
         for (Map.Entry<String, String> e : known.entrySet()) {
@@ -239,7 +262,7 @@ public final class MainActivity extends Activity {
         if (known) b.setOnLongClickListener(v -> {
             new AlertDialog.Builder(this)
                     .setMessage("Remove " + name + " from this list?")
-                    .setPositiveButton("Remove", (d, w) -> { KnownPcs.forget(this, address); showPcs(); })
+                    .setPositiveButton("Remove", (d, w) -> { KnownPcs.forget(this, name); showPcs(); })
                     .setNegativeButton("Cancel", null)
                     .show();
             return true;
@@ -264,6 +287,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connect(String name, String address) {
+        mayConnect = false;
         wantedName = name;
         wantedAddress = address;
         if (MicService.preferences(this).getBoolean("mic", true)

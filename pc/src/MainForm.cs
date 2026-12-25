@@ -74,6 +74,9 @@ namespace OpenMic
         readonly System.Threading.EventWaitHandle showRequest; // set when the program is started a second time
         bool startHidden, exiting;
         readonly NotifyIcon tray = new NotifyIcon();
+        readonly Icon trayIcon, trayMuted;
+        string windowsOutput; // to notice a change quickly
+        int ticks;
         readonly System.Windows.Forms.Timer fast = new System.Windows.Forms.Timer(), slow = new System.Windows.Forms.Timer();
 
         public MainForm(Settings settings, Receiver receiver, UsbLink usb, System.Threading.EventWaitHandle showRequest, bool startHidden)
@@ -144,6 +147,7 @@ namespace OpenMic
             page.Closed += delegate { page.Visible = false; gear.Focus(); };
             page.ForgetPhones += delegate { ForgetPhones(); };
             page.ResetVoice += delegate { ResetVoice(); };
+            page.MuteKey.Changed += delegate { settings.MuteKey = (int)page.MuteKey.Value; settings.Save(); RegisterMuteKey(); };
             gear.Click += delegate { page.Open(); };
 
             sharer = new SoundSharer(settings.Copies, receiver.SendSound);
@@ -172,7 +176,9 @@ namespace OpenMic
             usbToggle.Checked = settings.Usb;
             ApplyVoice();
 
-            tray.Icon = LoadIcon(SystemInformation.SmallIconSize);
+            trayIcon = TrayIcon(false);
+            trayMuted = TrayIcon(true);
+            tray.Icon = trayIcon;
             tray.Text = "OpenMic";
             tray.Visible = true;
             tray.MouseClick += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) Restore(); };
@@ -301,6 +307,7 @@ namespace OpenMic
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            RegisterMuteKey();
             int on = 1, caption = ColorTranslator.ToWin32(Theme.Back);
             DwmSetWindowAttribute(Handle, 20, ref on, 4);      // dark title bar
             DwmSetWindowAttribute(Handle, 35, ref caption, 4); // same colour as the window (Windows 11)
@@ -464,6 +471,7 @@ namespace OpenMic
             try { list = Wasapi.List(Wasapi.Render); }
             catch (COMException) { return; } // Windows audio service restarting
             real = list.FindAll(delegate(AudioDevice d) { return d.Real; });
+            GuardOutput(list);
             list = list.FindAll(delegate(AudioDevice d) { return d.IsCable; });
             ApplySound();
 
@@ -488,6 +496,25 @@ namespace OpenMic
             AudioDevice now = devices.SelectedItem as AudioDevice;
             if ((now == null ? null : now.Id) != (current == null ? null : current.Id)) OpenOutput();
             UpdateHint();
+        }
+
+        void GuardOutput(List<AudioDevice> all)
+        {
+            string id = windowsOutput = Wasapi.DefaultId();
+            AudioDevice next = OutputGuard.Decide(all.Find(delegate(AudioDevice d) { return d.Id == id; }), real, ref settings.MainOutput, ref settings.StandIn);
+            if (next != null && WindowsOutput.Choose(next.Id)) windowsOutput = next.Id;
+        }
+
+        void RegisterMuteKey()
+        {
+            bool free = Hotkey.Register(Handle, page.MuteKey.Waiting ? Keys.None : page.MuteKey.Value);
+            page.MuteKey.Taken = !free;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == Hotkey.Message) ring.Checked = !ring.Checked;
+            base.WndProc(ref m);
         }
 
         void ApplySound()
@@ -537,7 +564,11 @@ namespace OpenMic
             else if (phone != null)
                 Set(detail, "");
             else Set(detail, LocalAddresses());
-            Set(tray, phone != null ? "OpenMic: connected" : "OpenMic: waiting");
+            Set(tray, receiver.Muted ? "OpenMic: muted" : phone != null ? "OpenMic: connected" : "OpenMic: waiting");
+            Icon icon = receiver.Muted ? trayMuted : trayIcon;
+            if (tray.Icon != icon) tray.Icon = icon;
+            if (receiver.NewKey) { receiver.NewKey = false; SavePhones(); }
+            if (++ticks % 10 == 0 && Wasapi.DefaultId() != windowsOutput) RefreshDevices(); // a third of a second, not three
 
             if (pending != null)
             {
@@ -656,10 +687,16 @@ namespace OpenMic
         void Answer(bool allow)
         {
             receiver.AnswerPending(allow);
-            settings.Phones = receiver.TrustedCopy();
-            settings.Save();
+            SavePhones();
             pairPanel.Visible = showPair = false;
             Arrange();
+        }
+
+        void SavePhones()
+        {
+            settings.Phones = receiver.TrustedCopy();
+            settings.PhoneKeys = receiver.KeysCopy();
+            settings.Save();
         }
 
         void ForgetPhones()
@@ -667,8 +704,7 @@ namespace OpenMic
             if (MessageBox.Show(this, "Forget all paired phones? Each one will have to be allowed again.", "OpenMic",
                 MessageBoxButtons.OKCancel) != DialogResult.OK) return;
             receiver.ForgetAll();
-            settings.Phones.Clear();
-            settings.Save();
+            SavePhones();
         }
 
         void ResetVoice()
@@ -735,6 +771,16 @@ namespace OpenMic
             if (output != null) output.Dispose();
             settings.Save();
             base.OnFormClosed(e);
+        }
+
+        static Icon TrayIcon(bool muted)
+        {
+            int size = SystemInformation.SmallIconSize.Width;
+            using (Bitmap b = new Bitmap(size, size))
+            {
+                using (Graphics g = Graphics.FromImage(b)) Theme.Logo(g, size, muted);
+                return Icon.FromHandle(b.GetHicon()); // both are kept for as long as the program runs
+            }
         }
 
         static Icon LoadIcon(Size size)

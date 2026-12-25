@@ -36,11 +36,14 @@ namespace OpenMic
         }
 
         /// <summary>App icon, also used by pc/tools/MakeIcon.cs.</summary>
-        public static void Logo(Graphics g, float size)
+        public static void Logo(Graphics g, float size) { Logo(g, size, false); }
+
+        public static void Logo(Graphics g, float size, bool muted)
         {
+            Color fill = muted ? Quiet : Live, ink = muted ? Text : OnLive;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Brush back = new SolidBrush(Live)) g.FillEllipse(back, 0, 0, size - 0.5f, size - 0.5f);
-            Mic(g, size * 0.49f, size * 0.52f, size * 0.037f, OnLive, Live, false);
+            using (Brush back = new SolidBrush(fill)) g.FillEllipse(back, 0, 0, size - 0.5f, size - 0.5f);
+            Mic(g, size * 0.49f, size * 0.52f, size * 0.037f, ink, fill, muted);
         }
 
         /// <summary>Draws the microphone glyph in a box of 24 x 24 units centred on (cx, cy).</summary>
@@ -172,7 +175,7 @@ namespace OpenMic
         }
     }
 
-    sealed class FlatButton : Button
+    class FlatButton : Button
     {
         readonly Color fill, ink;
         bool hover;

@@ -18,7 +18,7 @@ No ads, no account, no internet connection needed.
 - Lets you hear yourself, or record a test and play it back.
 - Plays the PC's sound on the phone, also while its microphone is in use.
 - Plays the PC's sound on several headphones and speakers at once.
-- Only accepts phones you have allowed on the PC.
+- Only accepts phones you have allowed on the PC, and encrypts everything sent over Wi-Fi.
 
 ## Set up
 
@@ -44,6 +44,7 @@ Tap the ring in either app to mute. Minimising the PC window hides it next to th
 ## Muting
 
 Click the microphone in the PC window or tap it on the phone. Both always show the same.
+To mute from inside a game, choose a **Mute hotkey** in the settings. The tray icon turns grey while you are muted.
 
 ## PC sound on the phone and on more headphones
 
@@ -57,6 +58,9 @@ switch are the Windows volume and mute. Below it you can switch on copies:
 
 The ring shows what the PC is playing; click it to mute everything. Small symbols show how each
 device is connected, and the battery if it reports one.
+
+When your headphones disconnect, Windows can switch its output to CABLE Input, which would send the PC's sound into your
+microphone. OpenMic then switches to another real device, and back when the headphones return.
 
 Double-click a device to make it the main one. Right-click for the same, and to disconnect Bluetooth devices.
 
@@ -94,11 +98,13 @@ USB debugging gives a computer you approve wide access to the phone. Turn it off
 | Run at startup | Starts OpenMic when you sign in to Windows. |
 | Start minimized to tray | With *Run at startup* on: starts in the tray, next to the clock, without opening the window. |
 | Close button minimizes to tray | Keeps OpenMic running when you close the window. Right-click the tray icon to exit. |
+| Mute hotkey | Mutes and unmutes from any program. Click it and press the keys; Delete clears it. Off at first. |
+| Connect automatically (phone) | Connects to the last PC when you open the app. Off at first. |
 | Use microphone (phone) | Off: the phone is only a speaker, and OpenMic does not touch its microphone. |
 | Keep screen on (phone) | Keeps the screen on while connected, which can make Wi-Fi delay shorter. The first time, it also asks Android not to stop OpenMic to save battery. |
 | Reduce background noise (phone) | The phone's own noise reduction. Turning it off sounds more natural and may shorten the delay. |
 
-The startup and tray settings are behind the gear, together with the version number and buttons to forget paired phones
+The startup, tray and hotkey settings are behind the gear, together with the version number and buttons to forget paired phones
 and reset the voice settings.
 
 ## Delay
@@ -114,6 +120,7 @@ Wi-Fi come on top and have not been measured. Use 5 GHz Wi-Fi or USB for the sho
 | The PC does not show up on the phone | Put both on the same network. Guest Wi-Fi often blocks devices from seeing each other. Then enter the address by hand. |
 | The phone stays on "Connecting" | Allow `OpenMic.exe` in Windows Firewall, and check that Windows treats the network as *Private*. |
 | The ring moves but other apps hear nothing | OpenMic must send to **CABLE Input**; the other app must listen to **CABLE Output**. |
+| "PC not recognized" on the phone | The PC's key is not the one the phone remembers, for example after OpenMic's settings were deleted or an older version was installed. Hold the PC in the list to remove it, then pair again. |
 | Too quiet | Raise the gain in the PC window. |
 | Voice sounds processed | Turn off *Reduce background noise* on the phone before connecting. |
 | Others hear themselves | The phone's speaker reaches its microphone. Turn it down or use headphones with the phone. |
@@ -123,8 +130,9 @@ Wi-Fi come on top and have not been measured. Use 5 GHz Wi-Fi or USB for the sho
 
 ## Privacy
 
-Audio goes straight between the phone and the PC and nowhere else. It is **not encrypted**, so someone who
-can already capture traffic on your network could listen in. Use it on networks you trust.
+Audio goes straight between the phone and the PC and nowhere else. Over Wi-Fi it is encrypted when
+both apps are version 1.4 or newer; with an older version on either side it is not. Pair for the first time on a network you
+trust, because that is when the phone and the PC learn to recognize each other.
 Details are in [docs/PROTOCOL.md](docs/PROTOCOL.md).
 
 ## Build it

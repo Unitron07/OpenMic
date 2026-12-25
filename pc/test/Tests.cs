@@ -36,6 +36,8 @@ namespace OpenMic
             UsbProtocol();
             SoundToPhone();
             MuteBothWays();
+                Outputs();
+                Encryption();
             Copies();
             Voice();
             Noise();
@@ -276,6 +278,129 @@ namespace OpenMic
         }
 
         // ---- PC sound ----------------------------------------------------
+
+        /// <summary>The phone's side of an encrypted connection.</summary>
+        sealed class SecurePhone : IDisposable
+        {
+            readonly UdpClient c;
+            SecureChannel channel;
+            public byte[] PcKey, LastSent;
+
+            public SecurePhone(int port, KeyPair identity)
+            {
+                c = Phone(port);
+                KeyPair once = KeyPair.Create();
+                byte[] a = null;
+                for (int i = 0; i < 5 && (a == null || a.Length != 142); i++) { Thread.Sleep(60); a = Ask(c, Packet(10, once.Public, identity.Public)); }
+                byte[] pcOnce = new byte[64];
+                PcKey = new byte[64];
+                Array.Copy(a, 14, pcOnce, 0, 64);
+                Array.Copy(a, 78, PcKey, 0, 64);
+                channel = new SecureChannel(once, identity, pcOnce, PcKey, true);
+            }
+
+            public void Send(byte[] p)
+            {
+                LastSent = Packet(12, new byte[p.Length + SecureChannel.Overhead]);
+                channel.Seal(p, LastSent, 6);
+                Raw(LastSent);
+            }
+
+            public void Raw(byte[] p) { c.Send(p, p.Length); }
+
+            public byte[] Receive()
+            {
+                IPEndPoint from = null;
+                byte[] p = c.Receive(ref from);
+                return p[5] == 12 ? channel.Open(p, 6, p.Length - 6) : new byte[7];
+            }
+
+            public byte[] Ask2(byte[] p) { Send(p); return Receive(); }
+            public void Dispose() { c.Close(); }
+        }
+
+        static void Encryption()
+        {
+            const int port = 48994;
+            byte[] token = new byte[16];
+            token[3] = 7;
+            byte[] hello = Packet(3, token, Encoding.UTF8.GetBytes("Phone")), session = new byte[8];
+            string hex = BitConverter.ToString(token).Replace("-", "");
+            Dictionary<string, string> trusted = new Dictionary<string, string>(), keys = new Dictionary<string, string>();
+            KeyPair pc = KeyPair.Create(), phone = KeyPair.Create();
+            KeyPair again = KeyPair.Load(pc.Save());
+            Check(again != null && Convert.ToBase64String(again.Public) == Convert.ToBase64String(pc.Public) && KeyPair.Load("x") == null, "encryption: the PC's key survives a restart");
+            using (Receiver r = new Receiver(port, trusted, keys, again))
+            using (SecurePhone p = new SecurePhone(port, phone))
+            {
+                Check(p.Ask2(hello)[6] == 0 && r.PendingPhone == "Phone", "encryption: a new phone has to be allowed");
+                r.AnswerPending(true);
+                byte[] ok = p.Ask2(hello);
+                Check(ok[6] == 1 && keys.ContainsKey(hex), "encryption: connects and remembers the phone's key");
+                Array.Copy(ok, 7, session, 0, 8);
+                p.Send(Packet(5, session, BigEndian(1), new byte[Frame * 2]));
+                Thread.Sleep(50);
+                Check(r.Packets == 1, "encryption: sound arrives");
+                p.Raw(p.LastSent);
+                Thread.Sleep(50);
+                Check(r.Packets == 1, "encryption: a repeated packet is dropped");
+                byte[] bad = (byte[])p.LastSent.Clone();
+                p.Send(Packet(1)); p.Receive();
+                bad[13]++; bad[40] ^= 1;
+                p.Raw(bad);
+                p.Raw(Packet(5, session, BigEndian(2), new byte[Frame * 2]));
+                p.Raw(Packet(12, new byte[3]));
+                p.Raw(Packet(10, new byte[128])); // not a point on the curve
+                Thread.Sleep(80);
+                Check(r.Packets == 1, "encryption: changed, unencrypted and broken packets are dropped");
+                using (UdpClient copy = Phone(port)) Check(Ask(copy, hello)[6] == 0, "encryption: a copied token does not connect without encryption");
+                r.AnswerPending(false);
+                Check(p.Ask2(hello)[6] == 1, "encryption: the real phone stays connected");
+            }
+            using (Receiver r = new Receiver(port, trusted, keys, pc))
+            {
+                using (SecurePhone thief = new SecurePhone(port, KeyPair.Create())) Check(thief.Ask2(hello)[6] == 0, "encryption: a copied token does not connect with another key");
+            }
+            using (Receiver r = new Receiver(port, trusted, keys, pc))
+            using (SecurePhone p = new SecurePhone(port, phone))
+            {
+                Check(p.Ask2(hello)[6] == 1, "encryption: connects again after a restart");
+                p.Send(Packet(7, new byte[8]));
+            }
+            keys.Clear();
+            using (Receiver r = new Receiver(port, trusted, keys, pc))
+            {
+                using (UdpClient old = Phone(port)) Check(Ask(old, hello)[6] == 1, "encryption: a phone with an older version still connects");
+                Thread.Sleep(3100); // that one counts as gone
+                using (SecurePhone p = new SecurePhone(port, phone)) Check(p.Ask2(hello)[6] == 1 && r.NewKey && keys.ContainsKey(hex), "encryption: takes over an already allowed phone after its update");
+            }
+        }
+
+        static AudioDevice Output(string id, int shape)
+        {
+            AudioDevice d = new AudioDevice();
+            d.Id = id;
+            d.Shape = shape;
+            d.Real = id != "cable";
+            d.Name = id == "cable" ? "CABLE Input (VB-Audio Virtual Cable)" : id;
+            return d;
+        }
+
+        static void Outputs()
+        {
+            AudioDevice head = Output("head", 3), lg = Output("lg", 9), digital = Output("digital", 8), cable = Output("cable", 1);
+            List<AudioDevice> all = new List<AudioDevice>(new AudioDevice[] { digital, lg, head }), without = new List<AudioDevice>(new AudioDevice[] { digital, lg });
+            string main = "", stand = "";
+            Check(OutputGuard.Decide(cable, all, ref main, ref stand) == null, "outputs: a cable chosen before the first start is left alone");
+            Check(OutputGuard.Decide(head, all, ref main, ref stand) == null && main == "head", "outputs: remembers the headphones");
+            Check(OutputGuard.Decide(cable, all, ref main, ref stand) == null, "outputs: a cable chosen on purpose is left alone");
+            Check(OutputGuard.Decide(cable, without, ref main, ref stand) == lg && stand == "lg", "outputs: headphones gone, uses the monitor and not the cable");
+            Check(OutputGuard.Decide(lg, without, ref main, ref stand) == null && main == "head", "outputs: waits for the headphones");
+            Check(OutputGuard.Decide(lg, all, ref main, ref stand) == head && stand == "", "outputs: goes back to the headphones");
+            OutputGuard.Decide(cable, without, ref main, ref stand);
+            OutputGuard.Decide(digital, without, ref main, ref stand);
+            Check(OutputGuard.Decide(digital, all, ref main, ref stand) == null && main == "digital", "outputs: does not undo your own choice");
+        }
 
         static byte[] MutePacket(byte[] session, uint revision, bool muted)
         {

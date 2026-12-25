@@ -27,7 +27,7 @@ namespace OpenMic
         const int OldAudioPacketSize = AudioPacketSize + FrameBytes; // version 1.0 sent two frames at a time
         const int TimeoutMs = 3000;
 
-        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6, Info = 7, Sound = 8, Mute = 9;
+        const byte Discover = 1, Announce = 2, Hello = 3, Status = 4, Audio = 5, Bye = 6, Info = 7, Sound = 8, Mute = 9, Key = 10, KeyAnswer = 11, Sealed = 12;
         const byte Pending = 0, Accepted = 1, Denied = 2, Busy = 3;
 
         /// <summary>Where packets come from and answers go: a UDP address, or a TCP connection over USB.</summary>
@@ -35,7 +35,8 @@ namespace OpenMic
         {
             public IPEndPoint Address;
             public TcpClient Usb;
-            public bool Same(Peer other) { return other != null && Usb == other.Usb && Address.Equals(other.Address); }
+            public SecureChannel Secure; // null over USB and for phones before version 1.4
+            public bool Same(Peer other) { return other != null && Usb == other.Usb && Secure == other.Secure && Address.Equals(other.Address); }
         }
 
         readonly Socket socket;
@@ -43,7 +44,21 @@ namespace OpenMic
         int usbClients;
         readonly Thread thread;
         readonly object gate = new object();
-        readonly Dictionary<string, string> trusted;
+        readonly Dictionary<string, string> trusted, keys; // by token: name, and public key in hex if it ever encrypted
+        readonly KeyPair identity;
+        /// <summary>Set when a phone's key was added, to be saved.</summary>
+        public volatile bool NewKey;
+
+        /// <summary>A key agreed with a phone. Several can exist until one of them is used.</summary>
+        sealed class Agreement
+        {
+            public IPEndPoint From;
+            public byte[] Question, Answer;
+            public SecureChannel Channel;
+        }
+
+        readonly List<Agreement> agreements = new List<Agreement>(); // network thread only
+        int agreedAt = Environment.TickCount - 1000;
         volatile bool closing;
 
         string activeToken, activeName;
@@ -53,16 +68,20 @@ namespace OpenMic
         byte[] session;
         int lastHeard;
 
-        string pendingToken, pendingName;
+        string pendingToken, pendingName, pendingKey;
         int pendingHeard;
         string deniedToken;
         int deniedAt;
 
         public readonly JitterBuffer Jitter = new JitterBuffer();
 
-        public Receiver(int port, Dictionary<string, string> trustedPhones)
+        public Receiver(int port, Dictionary<string, string> trustedPhones) : this(port, trustedPhones, new Dictionary<string, string>(), KeyPair.Create()) { }
+
+        public Receiver(int port, Dictionary<string, string> trustedPhones, Dictionary<string, string> phoneKeys, KeyPair identity)
         {
             trusted = trustedPhones;
+            keys = phoneKeys;
+            this.identity = identity;
             socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
             KeepPrivate(socket);
             socket.ReceiveBufferSize = 1 << 18;
@@ -172,7 +191,12 @@ namespace OpenMic
             lock (gate)
             {
                 if (pendingToken == null) return;
-                if (allow) trusted[pendingToken] = pendingName;
+                if (allow)
+                {
+                    trusted[pendingToken] = pendingName;
+                    if (pendingKey != null) keys[pendingToken] = pendingKey;
+                    else keys.Remove(pendingToken);
+                }
                 else { deniedToken = pendingToken; deniedAt = Environment.TickCount; }
                 pendingToken = null;
             }
@@ -180,12 +204,17 @@ namespace OpenMic
 
         public void ForgetAll()
         {
-            lock (gate) { trusted.Clear(); EndSession(); }
+            lock (gate) { trusted.Clear(); keys.Clear(); EndSession(); }
         }
 
         public Dictionary<string, string> TrustedCopy()
         {
             lock (gate) return new Dictionary<string, string>(trusted);
+        }
+
+        public Dictionary<string, string> KeysCopy()
+        {
+            lock (gate) return new Dictionary<string, string>(keys);
         }
 
         static int Elapsed(int since) { return unchecked(Environment.TickCount - since); }
@@ -279,6 +308,12 @@ namespace OpenMic
                 case Discover:
                     Send(from, Announce, Encoding.UTF8.GetBytes(Environment.MachineName));
                     break;
+                case Key:
+                    if (from.Usb == null && from.Secure == null && n == Header + 2 * KeyPair.PublicSize) HandleKey(p, from);
+                    break;
+                case Sealed:
+                    if (from.Usb == null && from.Secure == null) HandleSealed(p, n, from);
+                    break;
                 case Hello:
                     if (n > Header + TokenSize) HandleHello(p, n, from);
                     break;
@@ -322,6 +357,61 @@ namespace OpenMic
             }
         }
 
+        void HandleKey(byte[] p, Peer from)
+        {
+            byte[] once = Part(p, Header, KeyPair.PublicSize), theirs = Part(p, Header + KeyPair.PublicSize, KeyPair.PublicSize);
+            Agreement a = agreements.Find(delegate(Agreement x) { return x.From.Equals(from.Address) && Same(x.Question, once); });
+            if (a == null)
+            {
+                if (Elapsed(agreedAt) < 50) return; // takes a few milliseconds, so a flood of these must not hold up the sound
+                agreedAt = Environment.TickCount;
+                a = new Agreement();
+                a.From = from.Address;
+                a.Question = once;
+                KeyPair mine = KeyPair.Create();
+                try { a.Channel = new SecureChannel(mine, identity, once, theirs, false); }
+                catch (CryptographicException) { return; } // not a valid key
+                a.Answer = new byte[8 + 2 * KeyPair.PublicSize];
+                Array.Copy(once, a.Answer, 8);
+                mine.Public.CopyTo(a.Answer, 8);
+                identity.Public.CopyTo(a.Answer, 8 + KeyPair.PublicSize);
+                if (agreements.Count >= 8)
+                {
+                    SecureChannel inUse;
+                    lock (gate) inUse = activeEnd == null ? null : activeEnd.Secure;
+                    agreements.RemoveAt(agreements.FindIndex(delegate(Agreement x) { return x.Channel != inUse; }));
+                }
+                agreements.Add(a);
+            }
+            Send(from, KeyAnswer, a.Answer);
+        }
+
+        void HandleSealed(byte[] p, int n, Peer from)
+        {
+            for (int i = agreements.Count - 1; i >= 0; i--)
+            {
+                if (!agreements[i].From.Equals(from.Address)) continue;
+                byte[] plain = agreements[i].Channel.Open(p, Header, n - Header);
+                if (plain == null) continue;
+                from.Secure = agreements[i].Channel;
+                Handle(plain, plain.Length, from);
+                return;
+            }
+        }
+
+        static byte[] Part(byte[] p, int at, int count)
+        {
+            byte[] b = new byte[count];
+            Array.Copy(p, at, b, 0, count);
+            return b;
+        }
+
+        static bool Same(byte[] a, byte[] b)
+        {
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
         bool IsCurrent(byte[] p, Peer from)
         {
             if (session == null || !from.Same(activeEnd)) return false;
@@ -338,14 +428,20 @@ namespace OpenMic
                 string token = BitConverter.ToString(p, Header, TokenSize).Replace("-", "");
                 string name = CleanName(Encoding.UTF8.GetString(p, Header + TokenSize, n - Header - TokenSize));
 
-                if (!trusted.ContainsKey(token))
+                string key = from.Secure == null ? null : BitConverter.ToString(from.Secure.PeerKey).Replace("-", ""), known;
+                // The token alone is not enough once the phone has a key: someone could have copied it.
+                bool trust = trusted.ContainsKey(token) && (from.Usb != null || !keys.TryGetValue(token, out known) || known == key);
+                if (trust && key != null && !keys.ContainsKey(token)) { keys[token] = key; NewKey = true; } // updated from an older version
+
+                if (!trust)
                 {
                     if (token == deniedToken && Elapsed(deniedAt) < 5000) reply[0] = Denied;
-                    else if (pendingToken != null && pendingToken != token && Elapsed(pendingHeard) < TimeoutMs) reply[0] = Busy;
+                    else if (pendingToken != null && (pendingToken != token || pendingKey != key) && Elapsed(pendingHeard) < TimeoutMs) reply[0] = Busy;
                     else
                     {
                         pendingToken = token;
                         pendingName = name;
+                        pendingKey = key;
                         pendingHeard = Environment.TickCount;
                         reply[0] = Pending;
                     }
@@ -383,6 +479,14 @@ namespace OpenMic
             byte[] p = new byte[Header + body.Length];
             p[0] = (byte)'O'; p[1] = (byte)'M'; p[2] = (byte)'I'; p[3] = (byte)'C'; p[4] = 1; p[5] = type;
             Array.Copy(body, 0, p, Header, body.Length);
+            if (to.Secure != null)
+            {
+                byte[] sealedPacket = new byte[Header + p.Length + SecureChannel.Overhead];
+                Array.Copy(p, sealedPacket, Header);
+                sealedPacket[5] = Sealed;
+                to.Secure.Seal(p, sealedPacket, Header);
+                p = sealedPacket;
+            }
             try
             {
                 if (to.Usb == null) { socket.SendTo(p, to.Address); return; }

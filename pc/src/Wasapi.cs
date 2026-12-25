@@ -190,6 +190,13 @@ namespace OpenMic
         }
 
         /// <summary>The output whose sound is shared: the default one, or for tests the one named in OPENMIC_MAIN.</summary>
+        /// <summary>ID of the output Windows uses, or null.</summary>
+        public static string DefaultId()
+        {
+            try { return ((IMMDeviceEnumerator)new MMDeviceEnumeratorCom()).GetDefaultAudioEndpoint(Render, 1).GetId(); }
+            catch (COMException) { return null; }
+        }
+
         public static AudioDevice MainOutput()
         {
             string name = Environment.GetEnvironmentVariable("OPENMIC_MAIN");

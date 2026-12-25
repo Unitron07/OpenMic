@@ -33,7 +33,7 @@ public final class MicService extends Service {
     static final String ACTION_STOP = "org.openmic.app.STOP";
     static final String EXTRA_ADDRESS = "address", EXTRA_NAME = "name";
 
-    enum State { IDLE, CONNECTING, WAITING_FOR_APPROVAL, STREAMING, BLOCKED, BUSY, MIC_ERROR }
+    enum State { IDLE, CONNECTING, WAITING_FOR_APPROVAL, STREAMING, BLOCKED, BUSY, PC_CHANGED, MIC_ERROR }
 
     // Read by the activity, which lives in the same process.
     static volatile State state = State.IDLE;
@@ -134,7 +134,7 @@ public final class MicService extends Service {
     }
 
     private final class Stream {
-        private final String address;
+        private final String address, wanted = pcName;
         private final byte[] hello;
         private final boolean processed = preferences(MicService.this).getBoolean("noise", true);
         private volatile boolean stopped;
@@ -172,8 +172,15 @@ public final class MicService extends Service {
             if (mic) capture.start();
             while (!stopped) {
                 try (Link l = Link.open(address, 500)) {
-                    link = l;
-                    talk(l);
+                    // The cable needs no encryption: nobody else can listen in on it.
+                    Link safe = overUsb ? l : SecureLink.open(MicService.this, l, () -> stopped, wanted, KnownPcs.all(MicService.this).get(address));
+                    if (safe == null) break;
+                    link = safe;
+                    talk(safe);
+                } catch (SecureLink.PcChanged e) {
+                    session = null;
+                    set(State.PC_CHANGED);
+                    stopped = true;
                 } catch (IOException e) {
                     session = null;
                     if (state != State.MIC_ERROR) set(State.CONNECTING);
@@ -206,6 +213,7 @@ public final class MicService extends Service {
                     }
                     nextHello = now + 500;
                 }
+                if (now - lastAnswer > 3000 && !overUsb) throw new IOException("No answer"); // agrees on a new key, too
                 if (now - lastAnswer > 3000 && state != State.MIC_ERROR) {
                     session = null;
                     set(State.CONNECTING);
@@ -241,10 +249,14 @@ public final class MicService extends Service {
                     helloAt = 0;
                 }
                 framesPerPacket = length > Protocol.HEADER + 1 + Protocol.SESSION ? 1 : 2;
+                boolean accepted = buffer[Protocol.HEADER] == Protocol.ACCEPTED;
+                if (accepted && !overUsb && !remembered) SecureLink.check(MicService.this, pcName, l instanceof SecureLink ? ((SecureLink) l).pcKey : null);
                 handle(buffer);
                 byte[] id = session;
                 if (id != null && !remembered) {
                     KnownPcs.remember(MicService.this, address, pcName);
+                    if (l instanceof SecureLink) SecureLink.pin(MicService.this, pcName, ((SecureLink) l).pcKey);
+                    preferences(MicService.this).edit().putString("last", pcName).apply();
                     remembered = true;
                 }
                 if (id != null && mic) sendMute(l, true); // repeated in case one gets lost

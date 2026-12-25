@@ -39,9 +39,11 @@ final class KnownPcs {
         save(c, pcs);
     }
 
-    static synchronized void forget(Context c, String address) {
+    /** The next connection to this PC is like the first one. */
+    static synchronized void forget(Context c, String name) {
         Map<String, String> pcs = all(c);
-        pcs.remove(address);
+        pcs.values().removeIf(name::equals);
+        SecureLink.forget(c, name);
         save(c, pcs);
     }
 

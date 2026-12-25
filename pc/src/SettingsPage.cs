@@ -16,6 +16,8 @@ namespace OpenMic
         readonly Label[] headings = new Label[3];
         readonly Toggle startup = new Toggle("Run at startup"), minimized = new Toggle("Start minimized to tray");
         readonly Toggle closeToTray = new Toggle("Close button minimizes to tray");
+        readonly Label muteLabel = new Label();
+        public readonly HotkeyButton MuteKey;
         readonly FlatButton forget = new FlatButton("Forget paired phones", false), reset = new FlatButton("Reset voice settings", false);
         readonly LinkLabel project = new LinkLabel(), releases = new LinkLabel();
         bool loading;
@@ -52,13 +54,16 @@ namespace OpenMic
             minimized.CheckedChanged += delegate { settings.StartMinimized = minimized.Checked; settings.Save(); };
             closeToTray.Checked = settings.CloseToTray;
             closeToTray.CheckedChanged += delegate { settings.CloseToTray = closeToTray.Checked; settings.Save(); };
+            muteLabel.Text = "Mute hotkey";
+            muteLabel.TextAlign = ContentAlignment.MiddleLeft;
+            MuteKey = new HotkeyButton((Keys)settings.MuteKey);
             forget.Click += delegate { ForgetPhones(this, EventArgs.Empty); };
             reset.Click += delegate { ResetVoice(this, EventArgs.Empty); };
 
             version.Text = "OpenMic " + typeof(SettingsPage).Assembly.GetName().Version.ToString(3);
             Link(project, "Project page", ProjectUrl);
             Link(releases, "New versions", ProjectUrl + "/releases");
-            Controls.AddRange(new Control[] { back, title, startup, minimized, closeToTray, forget, reset, version, project, releases });
+            Controls.AddRange(new Control[] { back, title, startup, minimized, closeToTray, muteLabel, MuteKey, forget, reset, version, project, releases });
             LoadStartup();
         }
 
@@ -94,7 +99,7 @@ namespace OpenMic
         protected override void OnLayout(LayoutEventArgs e)
         {
             base.OnLayout(e);
-            if (headings[2] == null) return;
+            if (MuteKey == null) return;
             int margin = S(28), column = (Width - 2 * margin - S(48)) / 2, right = margin + column + S(48);
             back.SetBounds(S(20), S(20), S(36), S(36));
             title.SetBounds(S(64), S(20), S(300), S(36));
@@ -105,6 +110,8 @@ namespace OpenMic
             startup.SetBounds(margin, y, column, S(30));
             minimized.SetBounds(margin + S(20), y + S(36), column - S(20), S(30));
             closeToTray.SetBounds(margin, y + S(72), column, S(30));
+            muteLabel.SetBounds(margin, y + S(114), column / 2, S(36));
+            MuteKey.SetBounds(margin + column - S(180), y + S(114), S(180), S(36));
 
             y = S(84);
             headings[1].SetBounds(right, y, column, S(22));

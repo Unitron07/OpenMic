@@ -2,6 +2,7 @@
 
 ```
 pc/src/Receiver.cs       network, pairing, sessions
+pc/src/SecureChannel.cs  encryption, through Windows' own AES-GCM and P-256
 pc/src/JitterBuffer.cs   packet reordering, loss concealment, clock drift
 pc/src/NoiseRemover.cs   DeepFilterNet, loaded from inside the exe
 pc/src/VoiceChain.cs     low cut, noise gate, gain, EQ, compressor, de-esser, limiter
@@ -9,6 +10,8 @@ pc/src/UsbLink.cs        USB cable mode, through adb
 pc/src/Wasapi.cs         Windows audio devices and output
 pc/src/SystemSound.cs    captures the PC's sound and copies it to other outputs and the phone
 pc/src/SoundPage.cs      the Speaker tab
+pc/src/OutputGuard.cs    keeps Windows from playing into the virtual cable
+pc/src/Hotkey.cs         the mute hotkey and its button
 pc/src/Connections.cs    how outputs are connected, Bluetooth battery and disconnecting
 pc/src/MainForm.cs       window and tray icon
 pc/src/SettingsPage.cs   settings page behind the gear
@@ -17,6 +20,8 @@ pc/src/Controls.cs       colours and the custom dark controls
 pc/test/Tests.cs         tests
 android/src/.../Discovery.java     finds PCs
 android/src/.../Link.java          UDP and USB connections
+android/src/.../SecureChannel.java encryption, same as on the PC
+android/src/.../SecureLink.java    agrees on a key and remembers the PC's key
 android/src/.../KnownPcs.java      remembered PCs
 android/src/.../MicService.java    recording and streaming, as a foreground service
 android/src/.../Speaker.java       plays the PC's sound
@@ -33,6 +38,9 @@ The other way: Windows output → loopback capture → one buffer per extra outp
 Phones cancel the echo of their own speaker reliably only during calls. So with the microphone on and no headphones,
 `Speaker.java` switches the phone to call mode. `MicService` then opens the microphone again with echo cancellation.
 *Cancel echo* in the app turns both off, also while connected.
+
+Encrypting adds nothing noticeable to the delay. Sealing or opening a packet took about 0.5 µs on the development PC and 4 µs in the
+Android emulator on the same PC. A real phone has not been measured.
 
 ## PC
 

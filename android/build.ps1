@@ -1,7 +1,7 @@
 # Builds dist\OpenMic.apk with the Android SDK tools and a JDK. No Gradle needed.
 # Needs: JDK 17 or newer, and an Android SDK with platform 36 and build-tools 36.0.0.
 #   .\android\build.ps1          build
-#   .\android\build.ps1 -Test    build, then test the sound buffer on this PC
+#   .\android\build.ps1 -Test    build, then run the tests on this PC
 param([switch]$Test)
 $ErrorActionPreference = 'Stop'
 
@@ -46,6 +46,7 @@ Write-Host "Built $dist\OpenMic.apk"
 
 if ($Test) {
     New-Item -ItemType Directory -Force "$build\test" | Out-Null
-    Invoke-Tool 'javac' @('-encoding', 'UTF-8', '-classpath', "$build\classes", '-d', "$build\test", "$PSScriptRoot\test\org\openmic\app\JitterBufferTest.java")
+    Invoke-Tool 'javac' @('-encoding', 'UTF-8', '-classpath', "$build\classes", '-d', "$build\test", "$PSScriptRoot\test\org\openmic\app\JitterBufferTest.java", "$PSScriptRoot\test\org\openmic\app\SecureChannelTest.java")
     Invoke-Tool 'java' @('-cp', "$build\classes;$build\test", 'org.openmic.app.JitterBufferTest')
+    Invoke-Tool 'java' @('-cp', "$build\classes;$build\test", 'org.openmic.app.SecureChannelTest')
 }
