@@ -34,7 +34,7 @@ No ads, no account, no internet connection needed.
 **On the phone (Android 10 or newer)**
 
 3. Download and install [OpenMic.apk](https://github.com/Unitron07/OpenMic/releases/latest). Android asks you to allow installs from the app you opened it with.
-4. Open OpenMic and tap your PC. If it is not listed, tap *Add a PC by address* and type the
+4. Open OpenMic, choose *Mic*, *Mic + Speaker* or *Speaker*, and tap your PC. If it is not listed, tap *Add A PC By Address* and type the
    address shown in the PC window. The phone remembers it; hold a remembered PC to remove it.
 5. Click **Allow** on the PC. This is only needed the first time.
 
@@ -47,15 +47,16 @@ Tap the ring in either app to mute. Minimising the PC window hides it next to th
 ## Muting
 
 Click the microphone in the PC window or tap it on the phone. Both always show the same.
-To mute from inside a game, choose a **Mute hotkey** in the settings. The tray icon turns grey while you are muted.
+To mute from inside a game, choose a **Mute Hotkey** in the settings. The tray icon turns grey while you are muted.
 
 ## PC sound on the phone and on more headphones
 
 Open the **Speaker** tab in the PC window. Your main device, the one chosen in Windows, comes first. Its volume and
 switch are the Windows volume and mute. Below it you can switch on copies:
 
-- **Your phone.** Without headphones on the phone, Android's echo cancellation keeps the PC's sound out of the
-  microphone, and the phone plays it in call quality. With headphones, or with *Cancel echo* turned off in the phone app,
+- **Your phone.** This is the same switch as *Mic*, *Mic + Speaker* and *Speaker* on the phone, so you can change it on
+  either side, also while connected. Without headphones on the phone, Android's echo cancellation keeps the PC's sound out of the
+  microphone, and the phone plays it in call quality. With headphones, or with *Cancel Echo* turned off in the phone app,
   it plays in full quality.
 - **Any other headphones or speakers** connected to the PC.
 
@@ -70,10 +71,11 @@ Double-click a device to make it the main one. Right-click for the same, and to 
 Each copy has its own volume and delay, shown while it is switched on. Copies play slightly later than the
 main device, and Bluetooth adds more. To line two up, make the slowest one the main device and delay the others.
 
-To use the phone only as a speaker, turn off *Use microphone* in the phone app before connecting.
+To use the phone only as a speaker, choose *Speaker* in the phone app. The PC can switch the phone's speaker on and off, but
+never its microphone.
 
 Everything the PC plays is copied, including calls. With some devices the Windows volume also changes the copies.
-The phone pauses while you use *Hear yourself*.
+The phone pauses while you use *Hear Yourself*.
 
 ## USB cable
 
@@ -81,7 +83,7 @@ The phone pauses while you use *Hear yourself*.
    on *USB debugging* in *Developer options*. The exact names differ between phones.
 2. The PC needs Google's free [platform-tools](https://developer.android.com/tools/releases/platform-tools).
    Extract them so that the `platform-tools` folder is next to `OpenMic.exe`. If you have Android Studio, skip this.
-3. Turn on **USB cable** in OpenMic on the PC, plug in the phone and accept the question it shows.
+3. Turn on **USB Cable** in OpenMic on the PC, plug in the phone and accept the question it shows.
 4. In the phone app, tap your PC marked **USB**.
 
 USB debugging gives a computer you approve wide access to the phone. Turn it off when you do not need it.
@@ -90,22 +92,22 @@ USB debugging gives a computer you approve wide access to the phone. Turn it off
 
 | Setting | What it does |
 | --- | --- |
-| Remove background noise | Removes everything that is not speech, including typing while you talk. Adds about 30 ms of delay. Turn off noise reduction in the phone app and in Discord when you use it. |
+| Remove Background Noise | Removes everything that is not speech, including typing while you talk. Adds about 30 ms of delay. Turn off noise reduction in the phone app and in Discord when you use it. |
 | Voice EQ | Natural: less boxy. Warm: fuller. Clear: easier to understand. |
-| Soften S sounds | Turns down sharp "s" and "sh" sounds. |
+| Soften S Sounds | Turns down sharp "s" and "sh" sounds. |
 | Gain | Makes you louder or quieter, from -12 to +30 dB. |
-| Noise gate | Silences the mic when you are quieter than the slider. The bar shows your level: put the knob above the background noise and below your voice. |
-| Cut low rumble | Removes sound below about 90 Hz, such as desk bumps and fans. |
-| Even out loudness | Brings quiet and loud speech closer together. |
-| Record a test | Records up to 15 seconds as other apps hear it. Click again to play it back. |
-| Run at startup | Starts OpenMic when you sign in to Windows. |
-| Start minimized to tray | With *Run at startup* on: starts in the tray, next to the clock, without opening the window. |
-| Close button minimizes to tray | Keeps OpenMic running when you close the window. Right-click the tray icon to exit. |
-| Mute hotkey | Mutes and unmutes from any program. Click it and press the keys; Delete clears it. Off at first. |
-| Connect automatically (phone) | Connects to the last PC when you open the app. Off at first. |
-| Use microphone (phone) | Off: the phone is only a speaker, and OpenMic does not touch its microphone. |
-| Keep screen on (phone) | Keeps the screen on while connected, which can make Wi-Fi delay shorter. The first time, it also asks Android not to stop OpenMic to save battery. |
-| Reduce background noise (phone) | The phone's own noise reduction. Turning it off sounds more natural and may shorten the delay. |
+| Noise Gate | Silences the mic when you are quieter than the slider. The bar shows your level: put the knob above the background noise and below your voice. |
+| Cut Low Rumble | Removes sound below about 90 Hz, such as desk bumps and fans. |
+| Even Out Loudness | Brings quiet and loud speech closer together. |
+| Record A Test | Records up to 15 seconds as other apps hear it. Click again to play it back. |
+| Run At Startup | Starts OpenMic when you sign in to Windows. |
+| Start Minimized To Tray | With *Run At Startup* on: starts in the tray, next to the clock, without opening the window. |
+| Close Button Minimizes To Tray | Keeps OpenMic running when you close the window. Right-click the tray icon to exit. |
+| Mute Hotkey | Mutes and unmutes from any program. Click it and press the keys; Delete clears it. Off at first. |
+| Connect Automatically (phone) | Connects to the last PC when you open the app. Off at first. |
+| Mic, Mic + Speaker, Speaker (phone) | What the phone is used for. With *Speaker*, OpenMic does not touch its microphone. |
+| Keep Screen On (phone) | Keeps the screen on while connected, which can make Wi-Fi delay shorter. The first time, it also asks Android not to stop OpenMic to save battery. |
+| Reduce Background Noise (phone) | The phone's own noise reduction. Turning it off sounds more natural and may shorten the delay. Shown while connected. |
 
 The startup, tray and hotkey settings are behind the gear, together with the version number and buttons to forget paired phones
 and reset the voice settings.
@@ -125,7 +127,7 @@ Wi-Fi come on top. Use 5 GHz Wi-Fi or USB for the shortest delay.
 | The ring moves but other apps hear nothing | OpenMic must send to **CABLE Input**; the other app must listen to **CABLE Output**. |
 | "PC not recognized" on the phone | The PC's key is not the one the phone remembers, for example after OpenMic's settings were deleted or an older version was installed. Hold the PC in the list to remove it, then pair again. |
 | Too quiet | Raise the gain in the PC window. |
-| Voice sounds processed | Turn off *Reduce background noise* on the phone before connecting. |
+| Voice sounds processed | Turn off *Reduce Background Noise* on the phone. |
 | Others hear themselves | The phone's speaker reaches its microphone. Turn it down or use headphones with the phone. |
 | Other outputs are silent | Windows must play on real headphones or speakers, not on CABLE Input. |
 | Dropouts | Use 5 GHz Wi-Fi or the USB cable. |

@@ -10,7 +10,7 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("OpenMic")]
 [assembly: AssemblyProduct("OpenMic")]
 [assembly: AssemblyDescription("Use your phone as a microphone on your PC")]
-[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyVersion("2.0.0.0")]
 
 namespace OpenMic
 {

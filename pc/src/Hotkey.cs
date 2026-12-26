@@ -54,7 +54,7 @@ namespace OpenMic
         public HotkeyButton(Keys keys) : base("", false)
         {
             this.keys = keys;
-            AccessibleName = "Mute hotkey";
+            AccessibleName = "Mute Hotkey";
             Click += delegate { Wait(!waiting); };
             LostFocus += delegate { if (waiting) Wait(false); };
             Relabel();
@@ -65,7 +65,7 @@ namespace OpenMic
         /// <summary>Another program already has this combination.</summary>
         public bool Taken { set { if (taken != value) { taken = value; Relabel(); } } }
 
-        void Relabel() { Text = waiting ? "Press keys" : Hotkey.Name(keys) + (taken ? " (in use)" : ""); }
+        void Relabel() { Text = waiting ? "Press Keys" : Hotkey.Name(keys) + (taken ? " (in use)" : ""); }
 
         void Wait(bool on)
         {

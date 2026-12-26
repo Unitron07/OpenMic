@@ -62,7 +62,7 @@ namespace OpenMic
             menu.Renderer = new DarkMenu();
             menu.ShowImageMargin = false;
             menu.Font = font;
-            if (canBeMain) menu.Items.Add("Make main device", null, delegate { Chosen(this, EventArgs.Empty); }).ForeColor = Theme.Text;
+            if (canBeMain) menu.Items.Add("Make Main Device", null, delegate { Chosen(this, EventArgs.Empty); }).ForeColor = Theme.Text;
             if (link == Link.Bluetooth) menu.Items.Add("Disconnect", null, delegate { Dropped(this, EventArgs.Empty); }).ForeColor = Theme.Text;
             ContextMenuStrip = menu;
             Disposed += delegate { menu.Dispose(); };
@@ -86,6 +86,9 @@ namespace OpenMic
             delay.AccessibleName = title + ", delay";
             Invalidate();
         }
+
+        /// <summary>False while there is nothing to switch.</summary>
+        public bool Usable { set { if (on.Enabled != value) on.Enabled = value; } }
 
         /// <summary>Shows a change made elsewhere, such as with the volume keys.</summary>
         public void Sync(bool isOn, int percent)
@@ -219,7 +222,7 @@ namespace OpenMic
             status.Font = statusFont;
             status.TextAlign = ContentAlignment.TopCenter;
             heading.ForeColor = Theme.Dim;
-            heading.Text = "Play on";
+            heading.Text = "Play On";
             warning.ForeColor = Theme.Warn;
             warning.Text = "Choose headphones or speakers as the Windows output first";
             warning.Visible = false;
@@ -255,8 +258,9 @@ namespace OpenMic
             if (next != signature) { signature = next; Rebuild(mainUsable ? main : null, wanted); }
 
             int at = 0;
-            if (mainUsable) cards[at++].Describe(Before(main.Name), "Main device", false, Connections.Of(main), Battery(main));
+            if (mainUsable) cards[at++].Describe(Before(main.Name), "Main Device", false, Connections.Of(main), Battery(main));
             Sync();
+            cards[at].Usable = phone != null; // the phone's own choice counts when it connects
             cards[at++].Describe(phone ?? "Phone", phone == null ? "Not connected" : phoneCanPlay ? "Phone" : "Update the phone app", phone != null && !phoneCanPlay,
                 phone == null ? Link.Unknown : phoneLink, phone == null ? null : phoneBattery);
             for (int i = 0; i < wanted.Count; i++)
@@ -290,6 +294,22 @@ namespace OpenMic
             {
                 if (!Connections.Disconnect(id)) System.Diagnostics.Process.Start("ms-settings:bluetooth"); // let the user do it there
             });
+        }
+
+        /// <summary>Whether the phone plays along.</summary>
+        public bool PhoneOn
+        {
+            get { CopyChoice c; return settings.Copies.TryGetValue(SoundSharer.Phone, out c) && c.On; }
+            set
+            {
+                DeviceCard card = cards.Find(delegate(DeviceCard x) { return x.Id == SoundSharer.Phone; });
+                CopyChoice c;
+                if (card != null) c = card.Choice;
+                else if (!settings.Copies.TryGetValue(SoundSharer.Phone, out c)) c = new CopyChoice();
+                settings.Copies[SoundSharer.Phone] = c;
+                if (card != null) card.Sync(value, c.Volume);
+                c.On = value;
+            }
         }
 
         bool warned; // Visible is false for everything while the tab is not open

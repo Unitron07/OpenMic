@@ -36,6 +36,7 @@ namespace OpenMic
             UsbProtocol();
             SoundToPhone();
             MuteBothWays();
+            SpeakerBothWays();
                 Outputs();
                 Encryption();
             Copies();
@@ -442,6 +443,46 @@ namespace OpenMic
                 Check(Ask(a, MutePacket(session, 0, false))[18] == 1 && r.Muted, "mute: stays muted for the next connection");
             }
         }
+
+        static void SpeakerBothWays()
+        {
+            const int port = 48995;
+            Dictionary<string, string> trusted = new Dictionary<string, string>();
+            trusted[new string('0', 32)] = "Phone";
+            using (Receiver r = new Receiver(port, trusted))
+            using (UdpClient a = Phone(port))
+            {
+                Func<uint, bool, byte[]> packet = delegate(uint revision, bool on) { byte[] p = MutePacket(sessionNow, revision, on); p[5] = 13; return p; };
+                byte[] hello = Packet(3, new byte[16], Encoding.UTF8.GetBytes("Phone"));
+                r.PhoneSpeaker = true;
+                sessionNow = new byte[8];
+                Array.Copy(Ask(a, hello), 7, sessionNow, 0, 8);
+                a.Client.ReceiveTimeout = 300;
+                byte[] answer = Ask(a, packet(0, false));
+                Check(answer.Length == 19 && answer[5] == 13 && answer[17] == 0 && answer[18] == 1 && r.PhoneSpeaker, "speaker: the PC's choice counts until one is made on the phone");
+                byte[] sent = packet(1, false);
+                a.Send(sent, sent.Length);
+                Thread.Sleep(50);
+                Check(!r.PhoneSpeaker && !r.Muted && a.Available == 0, "speaker: the phone switches it, and not the mute");
+                r.PhoneSpeaker = true;
+                IPEndPoint any = new IPEndPoint(IPAddress.Any, 0);
+                answer = a.Receive(ref any);
+                Check(answer[5] == 13 && answer[17] == 2 && answer[18] == 1, "speaker: a change on the PC is sent at once");
+                a.Send(Packet(6, sessionNow), 14);
+                Thread.Sleep(50);
+                Array.Copy(Ask(a, hello), 7, sessionNow, 0, 8);
+                sent = packet(1, false);
+                a.Send(sent, sent.Length);
+                Thread.Sleep(50);
+                Check(!r.PhoneSpeaker, "speaker: the phone's choice counts when it connects");
+                byte[] info = Packet(7, sessionNow, new byte[] { 80, 0, 0, 25, 3 });
+                a.Send(info, info.Length);
+                Thread.Sleep(50);
+                Check(r.Phone.CanPlay && r.Phone.SpeakerOnly, "speaker: the PC knows when the microphone is off");
+            }
+        }
+
+        static byte[] sessionNow;
 
         static void SoundToPhone()
         {

@@ -26,7 +26,11 @@ android/src/.../KnownPcs.java      remembered PCs
 android/src/.../MicService.java    recording and streaming, as a foreground service
 android/src/.../Speaker.java       plays the PC's sound
 android/src/.../JitterBuffer.java  the same buffer as on the PC, in stereo
+android/src/.../SwitchSync.java    keeps mute and speaker the same on both sides
 android/src/.../MainActivity.java  screens
+android/src/.../ModePicker.java    Mic, Mic + Speaker or Speaker
+android/src/.../Toggle.java        a row with a switch, and Card.java around it
+android/src/.../Feel.java          vibration and movement when touched
 android/src/.../LevelRing.java     the ring, same drawing as on the PC
 ```
 
@@ -37,7 +41,7 @@ The other way: Windows output → loopback capture → one buffer per extra outp
 
 Phones cancel the echo of their own speaker reliably only during calls. So with the microphone on and no headphones,
 `Speaker.java` switches the phone to call mode. `MicService` then opens the microphone again with echo cancellation.
-*Cancel echo* in the app turns both off, also while connected.
+*Cancel Echo* in the app turns both off, also while connected.
 
 Encrypting adds nothing noticeable to the delay. Sealing or opening a packet took about 0.5 µs on the development PC and 4 µs in the
 Android emulator on the same PC.

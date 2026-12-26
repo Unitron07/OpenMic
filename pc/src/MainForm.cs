@@ -23,7 +23,7 @@ namespace OpenMic
         readonly NoiseRemover noise = new NoiseRemover();
         AudioOutput output;
 
-        // "Hear yourself": a copy of the finished audio, played on the normal speakers.
+        // "Hear Yourself": a copy of the finished audio, played on the normal speakers.
         AudioOutput monitor;
         readonly JitterBuffer monitorAudio = new JitterBuffer();
         readonly byte[] monitorFrame = new byte[JitterBuffer.FrameSamples * 2];
@@ -31,7 +31,7 @@ namespace OpenMic
         uint monitorSequence;
         volatile bool monitorTap;
 
-        // "Record a test": up to 15 seconds of the finished audio, then played back.
+        // "Record A Test": up to 15 seconds of the finished audio, then played back.
         readonly float[] take = new float[48000 * 15];
         volatile bool recording;
         volatile int takeLength;
@@ -54,14 +54,14 @@ namespace OpenMic
         readonly FlatButton getCable = new FlatButton("Get VB-CABLE (free)", true);
         readonly DarkList devices = new DarkList();
         readonly Slider gain = new Slider(-12, 30, 0), gate = new Slider(VoiceChain.GateOff, -20, VoiceChain.GateOff);
-        readonly Toggle lowCut = new Toggle("Cut low rumble"), evenOut = new Toggle("Even out loudness"), usbToggle = new Toggle("USB cable");
-        readonly Toggle denoise = new Toggle("Remove background noise"), softenS = new Toggle("Soften S sounds");
+        readonly Toggle lowCut = new Toggle("Cut Low Rumble"), evenOut = new Toggle("Even Out Loudness"), usbToggle = new Toggle("USB Cable");
+        readonly Toggle denoise = new Toggle("Remove Background Noise"), softenS = new Toggle("Soften S Sounds");
         readonly Label eqLabel = new Label();
         readonly DarkList eq = new DarkList();
         readonly LinkLabel usbText = new LinkLabel();
-        readonly FlatButton listen = new FlatButton("Hear yourself", false);
-        readonly FlatButton record = new FlatButton("Record a test", false);
-        readonly StatsBar stats = new StatsBar("Connection", "Ping", "Buffer", "Lost", "Wi-Fi signal", "Phone battery");
+        readonly FlatButton listen = new FlatButton("Hear Yourself", false);
+        readonly FlatButton record = new FlatButton("Record A Test", false);
+        readonly StatsBar stats = new StatsBar("Connection", "Ping", "Buffer", "Lost", "Wi-Fi Signal", "Phone Battery");
         readonly LevelRing ring = new LevelRing();
         readonly IconButton gear = new IconButton(IconButton.Gear, "Settings");
         readonly SettingsPage page;
@@ -69,6 +69,7 @@ namespace OpenMic
         readonly Panel micPage = new Panel();
         readonly SoundPage soundPage;
         readonly SoundSharer sharer;
+        bool phoneSpeaker; // as last shown on the Speaker tab
         List<AudioDevice> real = new List<AudioDevice>();
         bool phoneCanPlay;
         readonly System.Threading.EventWaitHandle showRequest; // set when the program is started a second time
@@ -119,7 +120,7 @@ namespace OpenMic
 
             gain.AccessibleName = "Gain";
             gain.ValueChanged += delegate { settings.GainDb = gain.Value; ApplyVoice(); };
-            gate.AccessibleName = "Noise gate";
+            gate.AccessibleName = "Noise Gate";
             gate.ValueChanged += delegate { settings.GateDb = gate.Value; ApplyVoice(); };
             lowCut.CheckedChanged += delegate { settings.LowCut = lowCut.Checked; ApplyVoice(); };
             evenOut.CheckedChanged += delegate { settings.EvenOut = evenOut.Checked; ApplyVoice(); };
@@ -152,7 +153,12 @@ namespace OpenMic
 
             sharer = new SoundSharer(settings.Copies, receiver.SendSound);
             soundPage = new SoundPage(settings, sharer, S, status.Font, Pixels("Segoe UI Semibold", 14), Pixels("Segoe UI", 12));
-            soundPage.Changed += delegate { ApplySound(); };
+            receiver.PhoneSpeaker = phoneSpeaker = soundPage.PhoneOn;
+            soundPage.Changed += delegate
+            {
+                if (soundPage.PhoneOn != phoneSpeaker) receiver.PhoneSpeaker = phoneSpeaker = soundPage.PhoneOn;
+                ApplySound();
+            };
             micTab.Font = speakerTab.Font = Pixels("Segoe UI Semibold", 16);
             micTab.Checked = true;
             speakerTab.CheckedChanged += delegate
@@ -383,7 +389,7 @@ namespace OpenMic
         void PlayTest()
         {
             recording = false;
-            AudioDevice speakers = Speakers("Record a test");
+            AudioDevice speakers = Speakers("Record A Test");
             takeAt = 0;
             if (speakers != null && takeLength > 0) player = new AudioOutput(speakers.Id, FillPlayback);
             UpdateRecordButton();
@@ -407,7 +413,7 @@ namespace OpenMic
             // Half a second extra, so that the end is not cut off on Bluetooth headphones.
             if (player != null && takeAt > takeLength + 24000) { player.Dispose(); player = null; }
             if (recording && takeLength >= take.Length) { PlayTest(); return; }
-            string text = player != null ? "Stop playing" : recording ? "Play back (" + takeLength / 48000 + " s)" : "Record a test";
+            string text = player != null ? "Stop Playing" : recording ? "Play Back (" + takeLength / 48000 + " s)" : "Record A Test";
             if (record.Text != text) record.Text = text;
             bool can = player != null || recording || (connected && output != null);
             if (record.Enabled != can) { record.Enabled = can; record.Invalidate(); }
@@ -417,7 +423,7 @@ namespace OpenMic
         {
             if (monitor != null) { StopMonitor(); return; }
             StopTest();
-            AudioDevice speakers = Speakers("Hear yourself");
+            AudioDevice speakers = Speakers("Hear Yourself");
             if (speakers == null) return;
 
             if (output == null) monitor = new AudioOutput(speakers.Id, FillAudio); // nothing else is pulling audio
@@ -427,7 +433,7 @@ namespace OpenMic
                 monitorTap = true;
                 monitor = new AudioOutput(speakers.Id, monitorAudio.Read);
             }
-            listen.Text = "Stop listening";
+            listen.Text = "Stop Listening";
             ApplySound();
         }
 
@@ -437,7 +443,7 @@ namespace OpenMic
             monitorTap = false;
             monitor.Dispose();
             monitor = null;
-            listen.Text = "Hear yourself";
+            listen.Text = "Hear Yourself";
             ApplySound();
         }
 
@@ -450,8 +456,8 @@ namespace OpenMic
             voice.SoftenS = softenS.Checked;
             voice.Eq = Math.Max(0, eq.SelectedIndex);
             gainLabel.Text = "Gain: " + (gain.Value > 0 ? "+" : "") + gain.Value + " dB";
-            gateLabel.Text = gate.Value == VoiceChain.GateOff ? "Noise gate: off"
-                : "Noise gate: " + gate.Value + " dB";
+            gateLabel.Text = gate.Value == VoiceChain.GateOff ? "Noise Gate: Off"
+                : "Noise Gate: " + gate.Value + " dB";
         }
 
         void OpenOutput()
@@ -555,11 +561,13 @@ namespace OpenMic
             bool oldPair = showPair;
             connected = phone != null;
             bool canPlay = phone != null && receiver.Phone.CanPlay;
-            if (canPlay != phoneCanPlay) { phoneCanPlay = canPlay; ApplySound(); }
+            bool speakerNow = receiver.PhoneSpeaker, switched = speakerNow != phoneSpeaker;
+            if (switched) soundPage.PhoneOn = phoneSpeaker = speakerNow; // changed on the phone
+            if (canPlay != phoneCanPlay || switched) { phoneCanPlay = canPlay; ApplySound(); }
             if (phone == null && recording) StopTest();
             UpdateRecordButton();
             UpdateNoise();
-            Set(status, phone == null ? "Waiting for phone" : receiver.Muted ? "Muted" : "Live from " + phone);
+            Set(status, phone == null ? "Waiting for phone" : receiver.Phone.SpeakerOnly ? "Phone is a speaker" : receiver.Muted ? "Muted" : "Live from " + phone);
             if (error != null) Set(detail, "Output error: " + error);
             else if (phone != null)
                 Set(detail, "");
@@ -598,7 +606,7 @@ namespace OpenMic
         void UpdateNoise()
         {
             NoiseRemover.State s = noise.Current;
-            string text = s == NoiseRemover.State.Loading ? "Loading noise removal" : "Remove background noise";
+            string text = s == NoiseRemover.State.Loading ? "Loading Noise Removal" : "Remove Background Noise";
             if (denoise.Text != text) { denoise.Text = text; denoise.Invalidate(); }
             if (s != NoiseRemover.State.Failed) return;
             denoise.Checked = false;
