@@ -22,8 +22,9 @@ namespace OpenMic
         readonly VoiceChain voice = new VoiceChain();
         readonly NoiseRemover noise = new NoiseRemover();
         AudioOutput output;
+        volatile LocalMic mic; // null while the phone is the microphone
 
-        // "Hear yourself": a copy of the finished audio, played on the normal speakers.
+        // "Hear Yourself": a copy of the finished audio, played on the normal speakers.
         AudioOutput monitor;
         readonly JitterBuffer monitorAudio = new JitterBuffer();
         readonly byte[] monitorFrame = new byte[JitterBuffer.FrameSamples * 2];
@@ -31,14 +32,14 @@ namespace OpenMic
         uint monitorSequence;
         volatile bool monitorTap;
 
-        // "Record a test": up to 15 seconds of the finished audio, then played back.
+        // "Record A Test": up to 15 seconds of the finished audio, then played back.
         readonly float[] take = new float[48000 * 15];
         volatile bool recording;
         volatile int takeLength;
         int takeAt;
         AudioOutput player;
-        string deviceSignature; // null until the first look
-        bool updatingDevices;
+        string cableId; // where the finished audio goes; null until the first look
+        bool updatingInputs;
 
         // Shared with the audio thread.
         volatile float peak;
@@ -48,20 +49,23 @@ namespace OpenMic
         bool showPair, showCable;
         readonly float scale;
         readonly Label status = new Label(), detail = new Label(), hint = new Label();
-        readonly Label deviceLabel = new Label(), gainLabel = new Label(), gateLabel = new Label(), pairText = new Label();
+        readonly Label gainLabel = new Label(), gateLabel = new Label(), pairText = new Label();
         readonly Panel pairPanel = new Panel();
         readonly FlatButton allow = new FlatButton("Allow", true), block = new FlatButton("Block", false);
         readonly FlatButton getCable = new FlatButton("Get VB-CABLE (free)", true);
-        readonly DarkList devices = new DarkList();
+        readonly Label inputLabel = new Label();
+        readonly DarkList inputs = new DarkList();
+        string inputSignature;
         readonly Slider gain = new Slider(-12, 30, 0), gate = new Slider(VoiceChain.GateOff, -20, VoiceChain.GateOff);
-        readonly Toggle lowCut = new Toggle("Cut low rumble"), evenOut = new Toggle("Even out loudness"), usbToggle = new Toggle("USB cable");
-        readonly Toggle denoise = new Toggle("Remove background noise"), softenS = new Toggle("Soften S sounds");
+        readonly Toggle lowCut = new Toggle("Cut Low Rumble"), evenOut = new Toggle("Even Out Loudness"), usbToggle = new Toggle("USB Cable");
+        readonly Toggle denoise = new Toggle("Remove Background Noise"), softenS = new Toggle("Soften S Sounds");
         readonly Label eqLabel = new Label();
         readonly DarkList eq = new DarkList();
         readonly LinkLabel usbText = new LinkLabel();
-        readonly FlatButton listen = new FlatButton("Hear yourself", false);
-        readonly FlatButton record = new FlatButton("Record a test", false);
-        readonly StatsBar stats = new StatsBar("Connection", "Ping", "Buffer", "Lost", "Wi-Fi signal", "Phone battery");
+        readonly FlatButton listen = new FlatButton("Hear Yourself", false);
+        readonly FlatButton record = new FlatButton("Record A Test", false);
+        readonly StatsBar stats = new StatsBar("Connection", "Ping", "Buffer", "Lost", "Wi-Fi Signal", "Phone Battery");
+        readonly Waveform wave; // in the place of the figures while another microphone is used
         readonly LevelRing ring = new LevelRing();
         readonly IconButton gear = new IconButton(IconButton.Gear, "Settings");
         readonly SettingsPage page;
@@ -69,6 +73,7 @@ namespace OpenMic
         readonly Panel micPage = new Panel();
         readonly SoundPage soundPage;
         readonly SoundSharer sharer;
+        bool phoneSpeaker; // as last shown on the Speaker tab
         List<AudioDevice> real = new List<AudioDevice>();
         bool phoneCanPlay;
         readonly System.Threading.EventWaitHandle showRequest; // set when the program is started a second time
@@ -98,11 +103,13 @@ namespace OpenMic
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
 
+            wave = new Waveform(scale);
+            wave.AccessibleName = "Your voice";
             ring.AccessibleName = "Mute";
             ring.CheckedChanged += delegate { receiver.Muted = ring.Checked; UpdateStatus(); };
             status.Font = Pixels("Segoe UI Semibold", 22);
             status.TextAlign = detail.TextAlign = ContentAlignment.TopCenter;
-            detail.ForeColor = deviceLabel.ForeColor = gainLabel.ForeColor = gateLabel.ForeColor = eqLabel.ForeColor = Theme.Dim;
+            detail.ForeColor = inputLabel.ForeColor = gainLabel.ForeColor = gateLabel.ForeColor = eqLabel.ForeColor = Theme.Dim;
 
             pairPanel.BackColor = Theme.Surface;
             pairPanel.Visible = false;
@@ -110,16 +117,16 @@ namespace OpenMic
             block.Click += delegate { Answer(false); };
             pairPanel.Controls.AddRange(new Control[] { pairText, allow, block });
 
-            deviceLabel.Text = "Output";
-            devices.AccessibleName = "Audio device";
-            devices.ItemHeight = S(32);
-            devices.SelectedIndexChanged += delegate { if (!updatingDevices) DeviceChosen(); };
+            inputLabel.Text = "Input";
+            inputs.AccessibleName = "Input";
+            inputs.ItemHeight = S(32);
+            inputs.SelectedIndexChanged += delegate { if (!updatingInputs) InputChosen(); };
             getCable.Visible = false;
             getCable.Click += delegate { Process.Start(CableUrl); };
 
             gain.AccessibleName = "Gain";
             gain.ValueChanged += delegate { settings.GainDb = gain.Value; ApplyVoice(); };
-            gate.AccessibleName = "Noise gate";
+            gate.AccessibleName = "Noise Gate";
             gate.ValueChanged += delegate { settings.GateDb = gate.Value; ApplyVoice(); };
             lowCut.CheckedChanged += delegate { settings.LowCut = lowCut.Checked; ApplyVoice(); };
             evenOut.CheckedChanged += delegate { settings.EvenOut = evenOut.Checked; ApplyVoice(); };
@@ -152,7 +159,12 @@ namespace OpenMic
 
             sharer = new SoundSharer(settings.Copies, receiver.SendSound);
             soundPage = new SoundPage(settings, sharer, S, status.Font, Pixels("Segoe UI Semibold", 14), Pixels("Segoe UI", 12));
-            soundPage.Changed += delegate { ApplySound(); };
+            receiver.PhoneSpeaker = phoneSpeaker = soundPage.PhoneOn;
+            soundPage.Changed += delegate
+            {
+                if (soundPage.PhoneOn != phoneSpeaker) receiver.PhoneSpeaker = phoneSpeaker = soundPage.PhoneOn;
+                ApplySound();
+            };
             micTab.Font = speakerTab.Font = Pixels("Segoe UI Semibold", 16);
             micTab.Checked = true;
             speakerTab.CheckedChanged += delegate
@@ -163,8 +175,8 @@ namespace OpenMic
             };
 
             Controls.AddRange(new Control[] { page, micTab, speakerTab, gear, micPage, soundPage });
-            micPage.Controls.AddRange(new Control[] { ring, status, detail, pairPanel, deviceLabel, devices, hint, getCable, gainLabel, gain, gateLabel, gate,
-                eqLabel, eq, denoise, lowCut, evenOut, softenS, usbToggle, usbText, listen, record, stats });
+            micPage.Controls.AddRange(new Control[] { ring, status, detail, pairPanel, inputLabel, inputs, hint, getCable, gainLabel, gain, gateLabel, gate,
+                eqLabel, eq, denoise, lowCut, evenOut, softenS, usbToggle, usbText, listen, record, stats, wave });
 
             gain.Value = settings.GainDb;
             gate.Value = settings.GateDb;
@@ -198,7 +210,7 @@ namespace OpenMic
             fast.Tick += delegate { if (showRequest.WaitOne(0)) Restore(); UpdateStatus(); };
             fast.Start();
             slow.Interval = 3000;
-            slow.Tick += delegate { if (!devices.DroppedDown) RefreshDevices(); settings.Save(); };
+            slow.Tick += delegate { if (!inputs.DroppedDown) RefreshDevices(); settings.Save(); };
             slow.Start();
         }
 
@@ -230,10 +242,10 @@ namespace OpenMic
                 using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, pairPanel.Width, pairPanel.Height), S(8))) pairPanel.Region = new Region(p);
                 y += pairPanel.Height + S(24);
             }
-            deviceLabel.SetBounds(right, y, width, S(22));
+            inputLabel.SetBounds(right, y, width, S(22));
             y += S(26);
-            devices.SetBounds(right, y, width, devices.Height);
-            y += devices.Height + S(12);
+            inputs.SetBounds(right, y, width, inputs.Height);
+            y += inputs.Height + S(12);
             hint.Visible = hint.Text != "";
             if (hint.Text != "")
             {
@@ -274,7 +286,7 @@ namespace OpenMic
             int columns = y;
 
             // Left column, centred beside the right one
-            int ringSize = S(270), statusHeight = TextHeight(status, leftWidth), detailHeight = TextHeight(detail, leftWidth);
+            int ringSize = S(270), statusHeight = TextHeight(status, leftWidth), detailHeight = Math.Max(detail.Font.Height + 2, TextHeight(detail, leftWidth)); // keeps its place while empty
             y = S(16) + Math.Max(0, (columns - S(16) - ringSize - S(8) - statusHeight - S(4) - detailHeight - S(18 + 36)) / 2);
             ring.SetBounds(left + (leftWidth - ringSize) / 2, y, ringSize, ringSize);
             y += ringSize + S(8);
@@ -288,6 +300,9 @@ namespace OpenMic
 
             y = Math.Max(columns, y + S(36)) + S(24);
             stats.SetBounds(left, y, right + width - left, S(70));
+            wave.Bounds = stats.Bounds;
+            stats.Visible = settings.InputId == "";
+            wave.Visible = settings.InputId != "";
             int height = y + S(70 + 24);
 
             Size wanted = new Size(right + width + margin, top + height);
@@ -311,7 +326,7 @@ namespace OpenMic
             int on = 1, caption = ColorTranslator.ToWin32(Theme.Back);
             DwmSetWindowAttribute(Handle, 20, ref on, 4);      // dark title bar
             DwmSetWindowAttribute(Handle, 35, ref caption, 4); // same colour as the window (Windows 11)
-            SetWindowTheme(devices.Handle, "DarkMode_CFD", null);
+            SetWindowTheme(inputs.Handle, "DarkMode_CFD", null);
             SetWindowTheme(eq.Handle, "DarkMode_CFD", null);
         }
 
@@ -320,7 +335,9 @@ namespace OpenMic
         /// <summary>Runs on the audio thread.</summary>
         void FillAudio(float[] buffer, int count)
         {
-            receiver.Jitter.Read(buffer, count);
+            LocalMic local = mic;
+            if (local != null) local.Read(buffer, count);
+            else receiver.Jitter.Read(buffer, count);
             if (connected) noise.Process(buffer, count);
             voice.Process(buffer, count);
             float max = 0f;
@@ -383,7 +400,7 @@ namespace OpenMic
         void PlayTest()
         {
             recording = false;
-            AudioDevice speakers = Speakers("Record a test");
+            AudioDevice speakers = Speakers("Record A Test");
             takeAt = 0;
             if (speakers != null && takeLength > 0) player = new AudioOutput(speakers.Id, FillPlayback);
             UpdateRecordButton();
@@ -407,7 +424,7 @@ namespace OpenMic
             // Half a second extra, so that the end is not cut off on Bluetooth headphones.
             if (player != null && takeAt > takeLength + 24000) { player.Dispose(); player = null; }
             if (recording && takeLength >= take.Length) { PlayTest(); return; }
-            string text = player != null ? "Stop playing" : recording ? "Play back (" + takeLength / 48000 + " s)" : "Record a test";
+            string text = player != null ? "Stop Playing" : recording ? "Play Back (" + takeLength / 48000 + " s)" : "Record A Test";
             if (record.Text != text) record.Text = text;
             bool can = player != null || recording || (connected && output != null);
             if (record.Enabled != can) { record.Enabled = can; record.Invalidate(); }
@@ -417,7 +434,7 @@ namespace OpenMic
         {
             if (monitor != null) { StopMonitor(); return; }
             StopTest();
-            AudioDevice speakers = Speakers("Hear yourself");
+            AudioDevice speakers = Speakers("Hear Yourself");
             if (speakers == null) return;
 
             if (output == null) monitor = new AudioOutput(speakers.Id, FillAudio); // nothing else is pulling audio
@@ -427,7 +444,7 @@ namespace OpenMic
                 monitorTap = true;
                 monitor = new AudioOutput(speakers.Id, monitorAudio.Read);
             }
-            listen.Text = "Stop listening";
+            listen.Text = "Stop Listening";
             ApplySound();
         }
 
@@ -437,7 +454,7 @@ namespace OpenMic
             monitorTap = false;
             monitor.Dispose();
             monitor = null;
-            listen.Text = "Hear yourself";
+            listen.Text = "Hear Yourself";
             ApplySound();
         }
 
@@ -450,8 +467,8 @@ namespace OpenMic
             voice.SoftenS = softenS.Checked;
             voice.Eq = Math.Max(0, eq.SelectedIndex);
             gainLabel.Text = "Gain: " + (gain.Value > 0 ? "+" : "") + gain.Value + " dB";
-            gateLabel.Text = gate.Value == VoiceChain.GateOff ? "Noise gate: off"
-                : "Noise gate: " + gate.Value + " dB";
+            gateLabel.Text = gate.Value == VoiceChain.GateOff ? "Noise Gate: Off"
+                : "Noise Gate: " + gate.Value + " dB";
         }
 
         void OpenOutput()
@@ -459,8 +476,7 @@ namespace OpenMic
             StopTest();
             StopMonitor(); // it depends on which output is pulling the audio
             if (output != null) { output.Dispose(); output = null; }
-            AudioDevice d = devices.SelectedItem as AudioDevice;
-            if (d != null) output = new AudioOutput(d.Id, FillAudio);
+            if (!string.IsNullOrEmpty(cableId)) output = new AudioOutput(cableId, FillAudio);
         }
 
         // ---- Devices -----------------------------------------------------
@@ -468,34 +484,78 @@ namespace OpenMic
         void RefreshDevices()
         {
             List<AudioDevice> list;
-            try { list = Wasapi.List(Wasapi.Render); }
+            List<AudioDevice> mics;
+            try { list = Wasapi.List(Wasapi.Render); mics = Wasapi.List(Wasapi.Capture); }
             catch (COMException) { return; } // Windows audio service restarting
             real = list.FindAll(delegate(AudioDevice d) { return d.Real; });
             GuardOutput(list);
+            ShowInputs(mics.FindAll(delegate(AudioDevice d) { return d.IsMic; }));
             list = list.FindAll(delegate(AudioDevice d) { return d.IsCable; });
             ApplySound();
 
-            string signature = "";
-            foreach (AudioDevice d in list) signature += d.Id + d.Name + "|";
-            if (signature == deviceSignature) return;
-            deviceSignature = signature;
+            AudioDevice now = list.Find(delegate(AudioDevice d) { return d.Id == settings.DeviceId; }) // chosen in an older version
+                ?? list.Find(delegate(AudioDevice d) { return d.Name.StartsWith("CABLE Input"); }) ?? (list.Count > 0 ? list[0] : null);
+            string id = now == null ? "" : now.Id;
+            if (id == cableId) return;
+            cableId = id;
+            if (now != null) CableName.Apply(now);
+            OpenOutput();
+            showCable = now == null;
+            hint.Text = showCable ? "No virtual microphone installed" : "";
+            hint.ForeColor = Theme.Warn;
+            getCable.Visible = showCable;
+            Arrange();
+        }
 
-            AudioDevice current = devices.SelectedItem as AudioDevice;
-            string wanted = settings.DeviceId;
-            int select = -1;
-            updatingDevices = true;
-            devices.Items.Clear();
-            foreach (AudioDevice d in list)
+        /// <summary>The phone first, then the microphones. A chosen one stays in the list while it is unplugged.</summary>
+        void ShowInputs(List<AudioDevice> mics)
+        {
+            if (settings.InputId != "" && !mics.Exists(delegate(AudioDevice d) { return d.Id == settings.InputId; }))
             {
-                int i = devices.Items.Add(d);
-                if (d.Id == wanted) select = i;
+                AudioDevice gone = new AudioDevice();
+                gone.Id = settings.InputId;
+                gone.Name = settings.InputName;
+                mics.Add(gone);
             }
-            devices.SelectedIndex = select >= 0 || list.Count == 0 ? select : 0;
-            updatingDevices = false;
+            string signature = "";
+            foreach (AudioDevice d in mics) signature += d.Id + d.Name + d.Bus + "|";
+            if (signature == inputSignature) return;
+            inputSignature = signature;
 
-            AudioDevice now = devices.SelectedItem as AudioDevice;
-            if ((now == null ? null : now.Id) != (current == null ? null : current.Id)) OpenOutput();
-            UpdateHint();
+            updatingInputs = true;
+            inputs.Items.Clear();
+            inputs.Items.Add("Phone");
+            inputs.SelectedIndex = 0;
+            foreach (AudioDevice d in mics)
+            {
+                int i = inputs.Items.Add(d);
+                if (d.Id == settings.InputId) inputs.SelectedIndex = i;
+            }
+            updatingInputs = false;
+            if ((mic != null) != (settings.InputId != "")) OpenInput(); // at the start
+        }
+
+        void InputChosen()
+        {
+            AudioDevice d = inputs.SelectedItem as AudioDevice; // null for the phone
+            string id = d == null ? "" : d.Id;
+            if (id == settings.InputId) return;
+            settings.InputId = id;
+            settings.InputName = d == null ? "" : d.Name;
+            settings.Save();
+            OpenInput();
+            RefreshDevices(); // drops one that is no longer there
+            UpdateStatus();
+        }
+
+        void OpenInput()
+        {
+            StopTest();
+            StopMonitor();
+            LocalMic old = mic;
+            mic = settings.InputId == "" ? null : new LocalMic(settings.InputId);
+            if (old != null) old.Dispose();
+            Arrange();
         }
 
         void GuardOutput(List<AudioDevice> all)
@@ -525,25 +585,6 @@ namespace OpenMic
             soundPage.Show(real, receiver.ConnectedPhone, phoneCanPlay, receiver.OverUsb ? Link.Usb : info.SignalDbm != null ? Link.WiFi : Link.Unknown, info.BatteryPercent);
         }
 
-        void DeviceChosen()
-        {
-            AudioDevice d = devices.SelectedItem as AudioDevice;
-            if (d == null) return;
-            settings.DeviceId = d.Id;
-            settings.Save();
-            OpenOutput();
-            UpdateHint();
-        }
-
-        void UpdateHint()
-        {
-            showCable = devices.Items.Count == 0;
-            hint.Text = showCable ? "No virtual microphone installed" : "";
-            hint.ForeColor = Theme.Warn;
-            getCable.Visible = showCable;
-            Arrange();
-        }
-
         // ---- Status ------------------------------------------------------
 
         void UpdateStatus()
@@ -553,18 +594,22 @@ namespace OpenMic
 
             string oldText = status.Text + detail.Text + pairText.Text + usbText.Text;
             bool oldPair = showPair;
-            connected = phone != null;
+            LocalMic local = mic;
+            bool sound = connected = local != null ? local.Live : phone != null;
             bool canPlay = phone != null && receiver.Phone.CanPlay;
-            if (canPlay != phoneCanPlay) { phoneCanPlay = canPlay; ApplySound(); }
-            if (phone == null && recording) StopTest();
+            bool speakerNow = receiver.PhoneSpeaker, switched = speakerNow != phoneSpeaker;
+            if (switched) soundPage.PhoneOn = phoneSpeaker = speakerNow; // changed on the phone
+            if (canPlay != phoneCanPlay || switched) { phoneCanPlay = canPlay; ApplySound(); }
+            if (!sound && recording) StopTest();
             UpdateRecordButton();
             UpdateNoise();
-            Set(status, phone == null ? "Waiting for phone" : receiver.Muted ? "Muted" : "Live from " + phone);
+            if (local != null) Set(status, !local.Live ? "Microphone unavailable" : receiver.Muted ? "Muted" : "Live");
+            else Set(status, phone == null ? "Waiting for phone" : receiver.Phone.SpeakerOnly ? "Phone is a speaker" : receiver.Muted ? "Muted" : "Live from " + phone);
             if (error != null) Set(detail, "Output error: " + error);
-            else if (phone != null)
-                Set(detail, "");
+            else if (local != null) Set(detail, settings.InputName);
+            else if (phone != null) Set(detail, "");
             else Set(detail, LocalAddresses());
-            Set(tray, receiver.Muted ? "OpenMic: muted" : phone != null ? "OpenMic: connected" : "OpenMic: waiting");
+            Set(tray, receiver.Muted ? "OpenMic: muted" : sound ? "OpenMic: connected" : "OpenMic: waiting");
             Icon icon = receiver.Muted ? trayMuted : trayIcon;
             if (tray.Icon != icon) tray.Icon = icon;
             if (receiver.NewKey) { receiver.NewKey = false; SavePhones(); }
@@ -578,16 +623,17 @@ namespace OpenMic
             else if (showPair) pairPanel.Visible = showPair = false;
 
             UpdateUsb();
-            UpdateStats(phone != null);
             float input = voice.InputPeak;
             voice.InputPeak = 0f;
             inputLevel = Math.Max(VoiceChain.Decibels(input), inputLevel - 1.5f);
-            gate.Level = phone != null ? (float?)Math.Max(VoiceChain.GateOff, inputLevel) : VoiceChain.GateOff;
-            bool canListen = phone != null || monitor != null;
+            UpdateStats(phone != null);
+            gate.Level = sound ? (float?)Math.Max(VoiceChain.GateOff, inputLevel) : VoiceChain.GateOff;
+            bool canListen = sound || monitor != null;
             if (listen.Enabled != canListen) { listen.Enabled = canListen; listen.Invalidate(); }
 
             if (ring.Checked != receiver.Muted) ring.Checked = receiver.Muted; // changed on the phone
-            ring.Push(peak, phone != null);
+            ring.Push(peak, sound);
+            wave.Push(sound ? peak : 0f);
             if (speakerTab.Checked && Visible && !page.Visible) soundPage.Animate();
             peak = 0f;
             if (oldPair != showPair || oldText != status.Text + detail.Text + pairText.Text + usbText.Text) Arrange();
@@ -598,7 +644,7 @@ namespace OpenMic
         void UpdateNoise()
         {
             NoiseRemover.State s = noise.Current;
-            string text = s == NoiseRemover.State.Loading ? "Loading noise removal" : "Remove background noise";
+            string text = s == NoiseRemover.State.Loading ? "Loading Noise Removal" : "Remove Background Noise";
             if (denoise.Text != text) { denoise.Text = text; denoise.Invalidate(); }
             if (s != NoiseRemover.State.Failed) return;
             denoise.Checked = false;
@@ -769,6 +815,7 @@ namespace OpenMic
             soundPage.Unmute();
             sharer.Dispose();
             if (output != null) output.Dispose();
+            if (mic != null) mic.Dispose();
             settings.Save();
             base.OnFormClosed(e);
         }

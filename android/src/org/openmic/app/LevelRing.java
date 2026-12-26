@@ -4,7 +4,10 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
+import android.util.DisplayMetrics;
 import android.view.View;
 
 /**
@@ -17,6 +20,7 @@ final class LevelRing extends View {
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF box = new RectF();
     private boolean live, muted;
+    private float glow;
     boolean speaker; // shows a loudspeaker instead of a microphone
 
     LevelRing(Context c) {
@@ -24,6 +28,7 @@ final class LevelRing extends View {
         paint.setStrokeCap(Paint.Cap.ROUND);
         setClickable(true);
         setFocusable(true);
+        Feel.shrinks(this, 0.96f);
     }
 
     void push(float peak, boolean isLive, boolean isMuted) {
@@ -37,7 +42,8 @@ final class LevelRing extends View {
     }
 
     @Override protected void onMeasure(int widthSpec, int heightSpec) {
-        int size = Math.min(MeasureSpec.getSize(widthSpec), Math.round(340 * getResources().getDisplayMetrics().density));
+        DisplayMetrics screen = getResources().getDisplayMetrics();
+        int size = Math.min(MeasureSpec.getSize(widthSpec), Math.round(Math.min(340 * screen.density, screen.heightPixels * 0.34f))); // leaves room for the rest
         setMeasuredDimension(size, size);
     }
 
@@ -54,13 +60,21 @@ final class LevelRing extends View {
             float v = on ? history[age] * (0.35f + 0.65f * fade) : 0;
             double angle = Math.PI * i / HALF - Math.PI / 2;
             float dx = (float) Math.cos(angle), dy = (float) Math.sin(angle), to = start + dot * 0.2f + room * v;
-            paint.setColor(on ? mix(color(R.color.quiet), color(R.color.live), Math.min(1, 0.15f + v * 1.6f)) : color(R.color.raised));
+            paint.setColor(on ? Feel.mix(color(R.color.quiet), color(R.color.live), Math.min(1, 0.15f + v * 1.6f)) : color(R.color.raised));
             g.drawLine(c + dx * start, c + dy * start, c + dx * to, c + dy * to, paint);
         }
 
         int fill = color(on ? R.color.live : R.color.surface);
-        if (isPressed()) fill = mix(fill, 0xFFFFFFFF, 0.12f);
         paint.setStyle(Paint.Style.FILL);
+        if (on) {
+            glow += (history[0] - glow) * 0.25f;
+            float reach = inner * (1.12f + 0.4f * glow);
+            paint.setColor(-1); // the colour comes from the gradient
+            paint.setShader(new RadialGradient(c, c, reach, new int[] {fill, 0x50000000 | fill & 0xFFFFFF, fill & 0xFFFFFF},
+                    new float[] {0, inner / reach * 0.98f, 1}, Shader.TileMode.CLAMP));
+            g.drawCircle(c, c, reach, paint);
+            paint.setShader(null);
+        } else glow = 0;
         paint.setColor(fill);
         g.drawCircle(c, c, inner, paint);
         if (isFocused() && !isInTouchMode()) {
@@ -115,13 +129,4 @@ final class LevelRing extends View {
     }
 
     private int color(int id) { return getContext().getColor(id); }
-
-    private static int mix(int a, int b, float t) {
-        int out = 0xFF000000;
-        for (int shift = 0; shift <= 16; shift += 8) {
-            int x = a >> shift & 255, y = b >> shift & 255;
-            out |= Math.round(x + (y - x) * t) << shift;
-        }
-        return out;
-    }
 }

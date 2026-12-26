@@ -8,9 +8,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.graphics.drawable.GradientDrawable;
-import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
-import android.graphics.drawable.StateListDrawable;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -22,19 +20,16 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
 import android.text.InputType;
-import android.text.SpannableString;
-import android.text.style.RelativeSizeSpan;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup.LayoutParams;
 import android.view.WindowInsets;
 import android.view.WindowManager;
-import android.widget.Button;
 import android.widget.EditText;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.Switch;
 import android.widget.TextView;
 
 import java.util.Collections;
@@ -52,11 +47,15 @@ public final class MainActivity extends Activity {
     private boolean mayConnect;
 
     private LinearLayout pickView, liveView, pcList;
+    private ModePicker mode;
+    private View stop;
+    private Card options;
     private TextView searching, liveTitle, liveDetail;
     private LevelRing ring;
-    private Switch echo;
+    private Toggle noise, echo, auto, awake;
 
     private String wantedName, wantedAddress;
+    private int wantedMode;
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -73,55 +72,58 @@ public final class MainActivity extends Activity {
         pickView.addView(searching, spaced(8));
         pcList = column();
         pickView.addView(pcList, spaced(8));
-        Button manual = pill("Add a PC by address", R.color.surface, R.color.text);
-        manual.setOnClickListener(v -> askForAddress());
-        pickView.addView(manual, spaced(16));
-        Switch noise = option("Reduce background noise", "noise", true);
-        Switch mic = option("Use microphone", "mic", true);
-        noise.setEnabled(mic.isChecked());
-        noise.setAlpha(mic.isChecked() ? 1 : 0.4f);
-        mic.setOnCheckedChangeListener((v, on) -> {
-            MicService.preferences(this).edit().putBoolean("mic", on).apply();
-            noise.setEnabled(on);
-            noise.setAlpha(on ? 1 : 0.4f);
-        });
-        pickView.addView(mic, spaced(16));
-        pickView.addView(noise, spaced(0));
-        pickView.addView(option("Connect automatically", "auto", false), spaced(0));
+        pickView.addView(row("Add A PC By Address", null, R.drawable.add, false, v -> askForAddress()), spaced(12));
         root.addView(pickView);
 
         liveView = column();
         liveView.setGravity(Gravity.CENTER_HORIZONTAL);
         ring = new LevelRing(this);
-        ring.setOnClickListener(v -> { MicService.muted = !MicService.muted; refresh(); });
+        ring.setOnClickListener(v -> {
+            if (MicService.useMic) MicService.muted = !MicService.muted;
+            else MicService.speakerMuted = !MicService.speakerMuted;
+            Feel.toggle(v, !(MicService.useMic ? MicService.muted : MicService.speakerMuted));
+            refresh();
+        });
         LinearLayout.LayoutParams middle = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        middle.topMargin = dp(24);
+        middle.topMargin = dp(8);
         liveView.addView(ring, middle);
         liveTitle = text("", 24);
         liveTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         liveTitle.setGravity(Gravity.CENTER);
-        liveView.addView(liveTitle, spaced(16));
+        liveView.addView(liveTitle, spaced(8));
         liveDetail = text("", 16);
         liveDetail.setTextColor(getColor(R.color.dim));
         liveDetail.setGravity(Gravity.CENTER);
-        liveView.addView(liveDetail, spaced(8));
-        Button stop = pill("Stop", R.color.surface, R.color.text);
-        stop.setOnClickListener(v -> stopService(new Intent(this, MicService.class)));
-        liveView.addView(stop, spaced(32));
+        liveView.addView(liveDetail, spaced(4));
         root.addView(liveView);
 
-        echo = option("Cancel echo", "echo", true);
+        mode = new ModePicker(this, this::choose);
+        root.addView(mode, spaced(20));
+        stop = stopButton();
+        root.addView(stop, spaced(12));
+        options = new Card(this);
+        root.addView(options, spaced(12));
+
+        noise = option("Reduce Background Noise", R.drawable.noise, "noise", true);
+        noise.setOnCheckedChangeListener((v, on) -> {
+            MicService.preferences(this).edit().putBoolean("noise", on).apply();
+            MicService.reduceNoise = on;
+        });
+        options.addView(noise);
+        echo = option("Cancel Echo", R.drawable.echo, "echo", true);
         echo.setOnCheckedChangeListener((v, on) -> {
             MicService.preferences(this).edit().putBoolean("echo", on).apply();
             MicService.cancelEcho = on;
         });
-        root.addView(echo, spaced(8));
-        Switch awake = option("Keep screen on", "awake", false);
+        options.addView(echo);
+        auto = option("Connect Automatically", R.drawable.auto, "auto", false);
+        options.addView(auto);
+        awake = option("Keep Screen On", R.drawable.awake, "awake", false);
         awake.setOnCheckedChangeListener((v, on) -> {
             MicService.preferences(this).edit().putBoolean("awake", on).apply();
             if (on) askForBattery();
         });
-        root.addView(awake, spaced(0));
+        options.addView(awake);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setFillViewport(true);
@@ -183,15 +185,23 @@ public final class MainActivity extends Activity {
     private void refresh() {
         MicService.State s = MicService.state;
         boolean live = s != MicService.State.IDLE;
-        boolean awake = live && MicService.preferences(this).getBoolean("awake", false);
-        if (awake != screenHeld) {
-            screenHeld = awake;
-            if (awake) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        boolean hold = live && awake.isChecked();
+        if (hold != screenHeld) {
+            screenHeld = hold;
+            if (hold) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         pickView.setVisibility(live ? View.GONE : View.VISIBLE);
         liveView.setVisibility(live ? View.VISIBLE : View.GONE);
-        echo.setVisibility(live && MicService.echoPossible ? View.VISIBLE : View.GONE);
+        stop.setVisibility(live ? View.VISIBLE : View.GONE);
+        if (!live) options.show(auto, awake);
+        else if (!MicService.useMic) options.show();
+        else if (MicService.useSpeaker && MicService.echoPossible) options.show(noise, echo);
+        else options.show(noise);
+        boolean mic = live ? MicService.useMic : MicService.preferences(this).getBoolean("mic", true);
+        boolean speaker = live ? MicService.useSpeaker : !mic || MicService.preferences(this).getBoolean("speaker", false);
+        mode.show(mic && speaker ? ModePicker.BOTH : mic ? ModePicker.MIC : speaker ? ModePicker.SPEAKER : ModePicker.NONE);
+        boolean muted = mic ? MicService.muted : MicService.speakerMuted;
         if (live != wasLive) {
             wasLive = live;
             if (!live) showPcs(); // a new PC may have been remembered
@@ -207,7 +217,7 @@ public final class MainActivity extends Activity {
         String pc = MicService.pcName, title, detail;
         switch (s) {
             case STREAMING:
-                title = MicService.muted ? "Muted" : MicService.useMic ? "Live" : MicService.playing ? "Playing" : "Connected";
+                title = !mic && !speaker ? "Speaker off" : muted ? "Muted" : mic ? "Live" : MicService.playing ? "Playing" : "Connected";
                 detail = pc + (MicService.overUsb ? "  \u00b7  USB" : "")
                         + (MicService.ping < 0 ? "" : "  \u00b7  " + Math.max(1, Math.round(MicService.ping)) + " ms");
                 break;
@@ -220,10 +230,10 @@ public final class MainActivity extends Activity {
         }
         set(liveTitle, title);
         set(liveDetail, detail);
-        ring.speaker = !MicService.useMic;
+        ring.speaker = !mic;
         float peak = MicService.peak;
         MicService.peak = 0;
-        ring.push(peak, s == MicService.State.STREAMING, MicService.muted);
+        ring.push(peak, s == MicService.State.STREAMING && (mic || speaker), muted);
     }
 
     private void showPcs() {
@@ -231,13 +241,13 @@ public final class MainActivity extends Activity {
         Map<String, String> known = KnownPcs.all(this);
         for (Map.Entry<String, String> e : found.entrySet()) {
             boolean cable = e.getKey().equals(Link.USB);
-            addPc(e.getValue(), e.getKey(), cable ? "USB" : null, R.color.live, R.color.on_live, known.containsValue(e.getValue()));
+            addPc(e.getValue(), e.getKey(), cable ? "USB" : null, true, known.containsValue(e.getValue()));
         }
         boolean waiting = false;
         for (Map.Entry<String, String> e : known.entrySet()) {
             // Also skips a PC that was found by name at a new address.
             if (found.containsKey(e.getKey()) || foundOnNetwork(e.getValue())) continue;
-            addPc(e.getValue(), e.getKey(), "Offline", R.color.raised, R.color.text, true);
+            addPc(e.getValue(), e.getKey(), "Offline", false, true);
             waiting = true;
         }
         searching.setText("Searching\u2026");
@@ -250,15 +260,9 @@ public final class MainActivity extends Activity {
         return false;
     }
 
-    private void addPc(String name, String address, String note, int fill, int ink, boolean known) {
+    private void addPc(String name, String address, String note, boolean online, boolean known) {
         String second = address.equals(Link.USB) ? note : note == null ? address : address + "  \u00b7  " + note;
-        SpannableString label = new SpannableString(name + "\n" + second);
-        label.setSpan(new RelativeSizeSpan(1.15f), 0, name.length(), 0);
-        label.setSpan(new RelativeSizeSpan(0.82f), name.length(), label.length(), 0);
-        Button b = pill(label, fill, ink);
-        b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        b.setPadding(dp(24), dp(16), dp(24), dp(16));
-        b.setOnClickListener(v -> connect(name, address));
+        View b = row(name, second, R.drawable.pc, online, v -> connect(name, address));
         if (known) b.setOnLongClickListener(v -> {
             new AlertDialog.Builder(this)
                     .setMessage("Remove " + name + " from this list?")
@@ -275,7 +279,7 @@ public final class MainActivity extends Activity {
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         input.setHint("192.168.1.20");
         new AlertDialog.Builder(this)
-                .setTitle("PC address")
+                .setTitle("PC Address")
                 .setView(input)
                 .setPositiveButton("Connect", (d, w) -> {
                     String address = input.getText().toString().trim();
@@ -284,6 +288,18 @@ public final class MainActivity extends Activity {
                 })
                 .setNegativeButton("Cancel", null)
                 .show();
+    }
+
+    private void choose(int chosen) {
+        boolean mic = chosen != ModePicker.SPEAKER, speaker = chosen != ModePicker.MIC;
+        if (mic && MicService.state != MicService.State.IDLE
+                && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            wantedMode = chosen;
+            requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, 2);
+            return;
+        }
+        MicService.setMode(this, mic, speaker);
+        refresh();
     }
 
     private void connect(String name, String address) {
@@ -304,12 +320,13 @@ public final class MainActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int code, String[] permissions, int[] results) {
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            if (wantedAddress != null) connect(wantedName, wantedAddress);
+            if (code == 2) choose(wantedMode);
+            else if (wantedAddress != null) connect(wantedName, wantedAddress);
             return;
         }
         new AlertDialog.Builder(this)
                 .setMessage("OpenMic needs the microphone permission to send your voice to the PC.")
-                .setPositiveButton("Open settings", (d, w) -> startActivity(new Intent(
+                .setPositiveButton("Open Settings", (d, w) -> startActivity(new Intent(
                         Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null))))
                 .setNegativeButton("Cancel", null)
                 .show();
@@ -345,54 +362,75 @@ public final class MainActivity extends Activity {
         return t;
     }
 
-    private Button pill(CharSequence label, int fill, int ink) {
-        Button b = new Button(this);
-        b.setText(label);
-        b.setAllCaps(false);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 17);
-        b.setTextColor(getColor(ink));
-        GradientDrawable shape = new GradientDrawable();
-        shape.setColor(getColor(fill));
-        shape.setCornerRadius(dp(28));
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), shape, null));
-        b.setStateListAnimator(null);
-        b.setGravity(Gravity.CENTER);
-        b.setMinHeight(dp(56));
-        b.setPadding(dp(16), dp(10), dp(16), dp(10));
-        return b;
+    /** A box to tap, with an icon and one or two lines. The bright ones are ready to be used. */
+    private View row(String first, String second, int symbol, boolean bright, View.OnClickListener action) {
+        int ink = getColor(bright ? R.color.on_live : R.color.text), faint = bright ? ink : getColor(R.color.dim);
+        LinearLayout box = box(bright, action);
+        box.setPadding(dp(16), dp(second == null ? 13 : 18), dp(16), dp(second == null ? 13 : 18));
+        ImageView icon = icon(symbol, faint);
+        GradientDrawable badge = new GradientDrawable();
+        badge.setShape(GradientDrawable.OVAL);
+        badge.setColor(bright ? 0x22000000 : getColor(R.color.raised));
+        icon.setBackground(badge);
+        int size = dp(second == null ? 38 : 44), inside = dp(second == null ? 9 : 10);
+        icon.setPadding(inside, inside, inside, inside);
+        box.addView(icon, new LinearLayout.LayoutParams(size, size));
+        LinearLayout lines = column();
+        lines.setPadding(dp(16), 0, dp(8), 0);
+        TextView top = text(first, second == null ? 16 : 19);
+        top.setTextColor(ink);
+        if (second != null) top.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        lines.addView(top);
+        if (second != null) {
+            TextView bottom = text(second, 14);
+            bottom.setTextColor(faint);
+            lines.addView(bottom, spaced(1));
+        }
+        box.addView(lines, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1));
+        if (second != null) box.addView(icon(R.drawable.next, faint), new LinearLayout.LayoutParams(dp(22), dp(22)));
+        return box;
     }
 
-    private Switch option(String label, String key, boolean initially) {
-        Switch s = new Switch(this);
-        s.setText(label);
-        s.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        s.setTextColor(getColor(R.color.text));
-        styleSwitch(s);
-        s.setMinHeight(dp(56));
+    private View stopButton() {
+        LinearLayout box = box(false, v -> stopService(new Intent(this, MicService.class)));
+        box.setGravity(Gravity.CENTER);
+        box.setMinimumHeight(dp(60));
+        box.addView(icon(R.drawable.stop, getColor(R.color.live)), new LinearLayout.LayoutParams(dp(24), dp(24)));
+        TextView label = text("Stop", 17);
+        label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        label.setPadding(dp(6), 0, dp(8), 0);
+        box.addView(label);
+        return box;
+    }
+
+    private LinearLayout box(boolean bright, View.OnClickListener action) {
+        LinearLayout box = new LinearLayout(this);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(getColor(bright ? R.color.live : R.color.surface));
+        shape.setCornerRadius(dp(26));
+        box.setBackground(new RippleDrawable(ColorStateList.valueOf(0x28FFFFFF), shape, null));
+        box.setFocusable(true);
+        box.setOnClickListener(v -> {
+            Feel.press(v);
+            action.onClick(v);
+        });
+        Feel.shrinks(box, 0.97f);
+        return box;
+    }
+
+    private ImageView icon(int symbol, int color) {
+        ImageView v = new ImageView(this);
+        v.setImageResource(symbol);
+        v.setColorFilter(color);
+        return v;
+    }
+
+    private Toggle option(String label, int symbol, String key, boolean initially) {
+        Toggle s = new Toggle(this, label, symbol);
         s.setChecked(MicService.preferences(this).getBoolean(key, initially));
         s.setOnCheckedChangeListener((v, on) -> MicService.preferences(this).edit().putBoolean(key, on).apply());
         return s;
-    }
-
-    /** The system's own switch is almost invisible on a dark background on some phones. */
-    private void styleSwitch(Switch s) {
-        StateListDrawable track = new StateListDrawable();
-        track.addState(new int[] {android.R.attr.state_checked}, pillShape(R.color.live, 0));
-        track.addState(new int[0], pillShape(R.color.quiet, 0));
-        s.setTrackDrawable(track);
-        s.setTrackTintList(null);
-        s.setThumbDrawable(new InsetDrawable(pillShape(R.color.text, dp(24)), dp(4)));
-        s.setThumbTintList(null);
-        s.setShowText(false);
-        s.setSwitchMinWidth(dp(56));
-    }
-
-    private GradientDrawable pillShape(int color, int size) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(getColor(color));
-        d.setCornerRadius(dp(16));
-        if (size > 0) d.setSize(size, size);
-        return d;
     }
 
     private LinearLayout.LayoutParams spaced(int top) {

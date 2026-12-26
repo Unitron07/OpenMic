@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Shared with the PC app (pc/src/Controls.cs). Dark only, on purpose. -->
-    <color name="back">#16141A</color>
-    <color name="surface">#24212B</color>
-    <color name="raised">#312D3A</color>
-    <color name="quiet">#4A4557</color>
+    <!-- Shared with the PC app (pc/src/Controls.cs). Dark only, on purpose, and black for OLED screens. -->
+    <color name="back">#000000</color>
+    <color name="surface">#131117</color>
+    <color name="raised">#221F29</color>
+    <color name="quiet">#443F50</color>
     <color name="text">#F3F0F6</color>
     <color name="dim">#A9A3B5</color>
     <color name="live">#FF704D</color>

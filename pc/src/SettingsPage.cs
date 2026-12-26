@@ -14,11 +14,11 @@ namespace OpenMic
         readonly IconButton back = new IconButton(IconButton.Back, "Back");
         readonly Label title = new Label(), version = new Label();
         readonly Label[] headings = new Label[3];
-        readonly Toggle startup = new Toggle("Run at startup"), minimized = new Toggle("Start minimized to tray");
-        readonly Toggle closeToTray = new Toggle("Close button minimizes to tray");
+        readonly Toggle startup = new Toggle("Run At Startup"), minimized = new Toggle("Start Minimized To Tray");
+        readonly Toggle closeToTray = new Toggle("Close Button Minimizes To Tray");
         readonly Label muteLabel = new Label();
         public readonly HotkeyButton MuteKey;
-        readonly FlatButton forget = new FlatButton("Forget paired phones", false), reset = new FlatButton("Reset voice settings", false);
+        readonly FlatButton forget = new FlatButton("Forget Paired Phones", false), reset = new FlatButton("Reset Voice Settings", false);
         readonly LinkLabel project = new LinkLabel(), releases = new LinkLabel();
         bool loading;
 
@@ -34,7 +34,7 @@ namespace OpenMic
             title.Text = "Settings";
             title.Font = titleFont;
             title.TextAlign = ContentAlignment.MiddleLeft;
-            string[] names = { "Windows", "Phones and voice", "About" };
+            string[] names = { "Windows", "Phones And Voice", "About" };
             for (int i = 0; i < names.Length; i++)
             {
                 headings[i] = new Label();
@@ -54,15 +54,15 @@ namespace OpenMic
             minimized.CheckedChanged += delegate { settings.StartMinimized = minimized.Checked; settings.Save(); };
             closeToTray.Checked = settings.CloseToTray;
             closeToTray.CheckedChanged += delegate { settings.CloseToTray = closeToTray.Checked; settings.Save(); };
-            muteLabel.Text = "Mute hotkey";
+            muteLabel.Text = "Mute Hotkey";
             muteLabel.TextAlign = ContentAlignment.MiddleLeft;
             MuteKey = new HotkeyButton((Keys)settings.MuteKey);
             forget.Click += delegate { ForgetPhones(this, EventArgs.Empty); };
             reset.Click += delegate { ResetVoice(this, EventArgs.Empty); };
 
             version.Text = "OpenMic " + typeof(SettingsPage).Assembly.GetName().Version.ToString(3);
-            Link(project, "Project page", ProjectUrl);
-            Link(releases, "New versions", ProjectUrl + "/releases");
+            Link(project, "Project Page", ProjectUrl);
+            Link(releases, "New Versions", ProjectUrl + "/releases");
             Controls.AddRange(new Control[] { back, title, startup, minimized, closeToTray, muteLabel, MuteKey, forget, reset, version, project, releases });
             LoadStartup();
         }

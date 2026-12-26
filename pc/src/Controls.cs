@@ -8,10 +8,10 @@ namespace OpenMic
     /// <summary>Colours shared with the Android app (android/res/values/styles.xml).</summary>
     static class Theme
     {
-        public static readonly Color Back = Color.FromArgb(0x16, 0x14, 0x1A);
-        public static readonly Color Surface = Color.FromArgb(0x24, 0x21, 0x2B);
-        public static readonly Color Raised = Color.FromArgb(0x31, 0x2D, 0x3A);
-        public static readonly Color Quiet = Color.FromArgb(0x4A, 0x45, 0x57);
+        public static readonly Color Back = Color.FromArgb(0x00, 0x00, 0x00);
+        public static readonly Color Surface = Color.FromArgb(0x13, 0x11, 0x17);
+        public static readonly Color Raised = Color.FromArgb(0x22, 0x1F, 0x29);
+        public static readonly Color Quiet = Color.FromArgb(0x44, 0x3F, 0x50);
         public static readonly Color Text = Color.FromArgb(0xF3, 0xF0, 0xF6);
         public static readonly Color Dim = Color.FromArgb(0xA9, 0xA3, 0xB5);
         public static readonly Color Live = Color.FromArgb(0xFF, 0x70, 0x4D);
@@ -103,6 +103,7 @@ namespace OpenMic
         const int Half = 36;
         readonly float[] history = new float[Half + 1];
         bool live, hover;
+        float glow; // follows the sound more slowly than the bars
         public bool Speaker; // shows a loudspeaker instead of a microphone
 
         public LevelRing()
@@ -133,6 +134,8 @@ namespace OpenMic
             if (next < 0.01f) next = 0;
             if (next != history[0]) changed = true;
             history[0] = next;
+            float soft = glow + (next - glow) * 0.25f;
+            if (Math.Abs(soft - glow) > 0.002f) { glow = soft; changed = true; }
             if (changed) Invalidate();
         }
 
@@ -164,6 +167,23 @@ namespace OpenMic
                 }
             }
 
+            if (on)
+            {
+                float reach = inner * (1.12f + 0.4f * glow);
+                using (GraphicsPath p = new GraphicsPath())
+                {
+                    p.AddEllipse(c - reach, c - reach, reach * 2, reach * 2);
+                    using (PathGradientBrush b = new PathGradientBrush(p))
+                    {
+                        ColorBlend blend = new ColorBlend(); // from the edge inwards
+                        float edge = 1f - inner / reach;
+                        blend.Colors = new Color[] { Color.FromArgb(0, Theme.Live), Color.FromArgb(80, Theme.Live), Color.FromArgb(80, Theme.Live) };
+                        blend.Positions = new float[] { 0f, edge, 1f };
+                        b.InterpolationColors = blend;
+                        g.FillPath(b, p);
+                    }
+                }
+            }
             Color fill = on ? Theme.Live : Theme.Surface;
             if (hover) fill = Theme.Mix(fill, Color.White, 0.08f);
             using (Brush b = new SolidBrush(fill)) g.FillEllipse(b, c - inner, c - inner, inner * 2, inner * 2);
@@ -442,17 +462,78 @@ namespace OpenMic
             Graphics g = e.Graphics;
             g.Clear(Parent.BackColor);
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            float h = Font.Height * 1.05f, w = h * 1.85f, y = (Height - h) / 2f, inset = h * 0.16f, knob = h - 2 * inset;
+            float h = Font.Height * 1.05f, w = h * 1.75f, y = (Height - h) / 2f, knob = h * (Checked ? 0.76f : 0.5f), line = h * 0.07f;
             RectangleF r = new RectangleF(Width - w - 1, y, w, h);
             using (GraphicsPath p = Theme.Round(r, h / 2 - 0.1f))
             {
-                using (Brush b = new SolidBrush(!Enabled ? Theme.Surface : Checked ? Theme.Live : Theme.Quiet)) g.FillPath(b, p);
+                using (Brush b = new SolidBrush(!Checked ? Theme.Back : Enabled ? Theme.Live : Theme.Quiet)) g.FillPath(b, p);
                 if (Focused && ShowFocusCues) using (Pen pen = new Pen(Theme.Text, 1.5f)) g.DrawPath(pen, p);
             }
-            using (Brush b = new SolidBrush(Enabled ? Theme.Text : Theme.Quiet))
-                g.FillEllipse(b, Checked ? r.Right - inset - knob : r.X + inset, y + inset, knob, knob);
+            if (!Checked)
+                using (GraphicsPath p = Theme.Round(RectangleF.Inflate(r, -line / 2, -line / 2), (h - line) / 2 - 0.1f))
+                using (Pen pen = new Pen(Enabled ? Theme.Quiet : Theme.Raised, line)) g.DrawPath(pen, p);
+            float x = Checked ? r.Right - h / 2 : r.X + h / 2, middle = y + h / 2;
+            using (Brush b = new SolidBrush(!Enabled ? Theme.Mix(Theme.Quiet, Theme.Dim, 0.3f) : Checked ? Theme.Text : Theme.Dim))
+                g.FillEllipse(b, x - knob / 2, middle - knob / 2, knob, knob);
+            if (Checked)
+                using (Pen pen = new Pen(Theme.OnLive, h * 0.075f))
+                {
+                    pen.StartCap = pen.EndCap = LineCap.Round;
+                    pen.LineJoin = LineJoin.Round;
+                    g.DrawLines(pen, new PointF[] { new PointF(x - h * 0.15f, middle + h * 0.01f), new PointF(x - h * 0.045f, middle + h * 0.115f), new PointF(x + h * 0.155f, middle - h * 0.105f) });
+                }
             TextRenderer.DrawText(g, Text, Font, new Rectangle(0, 0, (int)(Width - w), Height), Enabled ? Theme.Text : Theme.Mix(Theme.Quiet, Theme.Dim, 0.4f),
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    /// <summary>The loudness of the last few seconds, moving to the left.</summary>
+    sealed class Waveform : Control
+    {
+        const float Step = 6; // from bar to bar
+        readonly float unit;
+        readonly float[] levels = new float[256];
+        int at, quiet; // the next place to write, and how many silent bars came last
+
+        public Waveform(float unit)
+        {
+            this.unit = unit;
+            quiet = levels.Length;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AccessibleRole = AccessibleRole.Graphic;
+        }
+
+        /// <summary>Adds a bar on the right. Costs nothing while hidden, or while it only shows silence.</summary>
+        public void Push(float peak)
+        {
+            if (!Visible) return;
+            float level = LevelRing.Loudness(peak);
+            levels[at] = level;
+            at = (at + 1) % levels.Length;
+            quiet = level > 0 ? 0 : Math.Min(levels.Length, quiet + 1);
+            if (quiet < levels.Length) Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, Width - 1, Height - 1), Height * 0.12f))
+            using (Brush b = new SolidBrush(Theme.Surface)) g.FillPath(b, p);
+            float step = Step * unit, edge = 18 * unit, middle = Height / 2f, room = Height * 0.34f;
+            int count = Math.Min(levels.Length, (int)((Width - 2 * edge) / step) + 1);
+            float right = Width / 2f + (count - 1) * step / 2;
+            for (int i = 0; i < count; i++)
+            {
+                float v = levels[(at - 1 - i + 2 * levels.Length) % levels.Length], half = Math.Max(0.1f, v * room);
+                Color color = v > 0 ? Theme.Mix(Theme.Quiet, Theme.Live, Math.Min(1f, 0.25f + v * 1.4f)) : Theme.Raised;
+                using (Pen pen = new Pen(Theme.Mix(color, Theme.Surface, 0.75f * i / count), 3 * unit)) // older bars fade
+                {
+                    pen.StartCap = pen.EndCap = LineCap.Round;
+                    g.DrawLine(pen, right - i * step, middle - half, right - i * step, middle + half);
+                }
+            }
         }
     }
 

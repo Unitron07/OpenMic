@@ -15,7 +15,6 @@ import android.os.Process;
  */
 final class Speaker {
     private final AudioManager audio;
-    private final boolean withMicrophone;
     private final JitterBuffer jitter = new JitterBuffer();
     private final Thread thread;
     private volatile boolean stopped, echo, audible;
@@ -24,9 +23,8 @@ final class Speaker {
     volatile boolean muted;
     volatile float peak;
 
-    Speaker(Context c, boolean withMicrophone) {
+    Speaker(Context c) {
         audio = c.getSystemService(AudioManager.class);
-        this.withMicrophone = withMicrophone;
         thread = new Thread(this::run, "speaker");
         thread.start();
     }
@@ -38,11 +36,11 @@ final class Speaker {
     boolean needsEchoCancelling() { return echo; }
 
     private boolean wantsCall() {
-        audible = withMicrophone && !headphones();
+        audible = MicService.useMic && !headphones();
         return audible && MicService.cancelEcho;
     }
 
-    boolean playing() { return now() - heardAt < 1000; }
+    boolean playing() { return MicService.useSpeaker && now() - heardAt < 1000; }
 
     void put(int sequence, byte[] packet, int offset) {
         jitter.put(sequence, packet, offset);
@@ -86,8 +84,9 @@ final class Speaker {
         }
     }
 
-    /** Plays until the sound stops, headphones are plugged in or out, or echo cancellation is switched. */
+    /** Plays until the sound stops, headphones are plugged in or out, or the microphone or echo cancellation is switched. */
     private void play(boolean call) {
+        boolean mic = MicService.useMic;
         if (call) callMode(true);
         int burst = burst(), minimum = AudioTrack.getMinBufferSize(Protocol.SAMPLE_RATE, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
         AudioTrack track = new AudioTrack.Builder()
@@ -115,6 +114,7 @@ final class Speaker {
                 }
                 peak = Math.max(peak, max / 32768f);
                 if (track.write(samples, 0, samples.length) < 0) return; // the output went away; open it again
+                if (MicService.useMic != mic) return;
                 if (now() - checkedAt < 500) continue;
                 checkedAt = now();
                 int missed = track.getUnderrunCount();
