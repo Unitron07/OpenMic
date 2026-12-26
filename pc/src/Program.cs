@@ -18,6 +18,7 @@ namespace OpenMic
     public sealed class Settings
     {
         public string DeviceId = "";
+        public string InputId = "", InputName = ""; // a microphone on this PC, or empty for the phone
         public int GainDb, GateDb = VoiceChain.GateOff;
         public int Eq;
         public bool LowCut = true, EvenOut, SoftenS, Denoise, Usb;
@@ -51,6 +52,8 @@ namespace OpenMic
                     string key = line.Substring(0, eq), value = line.Substring(eq + 1);
                     int number;
                     if (key == "device") s.DeviceId = value;
+                    else if (key == "input") s.InputId = value;
+                    else if (key == "inputname") s.InputName = value;
                     else if (key == "gain" && int.TryParse(value, out number)) s.GainDb = number;
                     else if (key == "gate" && int.TryParse(value, out number)) s.GateDb = number;
                     else if (key == "lowcut") s.LowCut = value == "1";
@@ -81,6 +84,8 @@ namespace OpenMic
         {
             StringBuilder b = new StringBuilder();
             b.AppendLine("device=" + DeviceId);
+            b.AppendLine("input=" + InputId);
+            b.AppendLine("inputname=" + InputName);
             b.AppendLine("gain=" + GainDb);
             b.AppendLine("gate=" + GateDb);
             b.AppendLine("lowcut=" + (LowCut ? 1 : 0));

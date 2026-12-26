@@ -10,7 +10,8 @@ No ads, no account, no internet connection needed.
 ## What it does
 
 - Sends the phone's microphone to the PC as uncompressed 48 kHz audio.
-- Appears in Discord, games, OBS and other apps as a normal microphone, through VB-CABLE.
+- Appears in Discord, games, OBS and other apps as **OpenMic Output**, a normal microphone, through VB-CABLE.
+- Also works with a headset, USB or other microphone on the PC, with the same noise removal and voice settings.
 - Keeps working with the phone's screen off.
 - Smooths over lost Wi-Fi packets and keeps the delay as short as your network allows.
 - Shows ping, buffer, packet loss, Wi-Fi signal and phone battery while connected.
@@ -40,7 +41,8 @@ No ads, no account, no internet connection needed.
 
 **In Discord, your game or OBS**
 
-6. Choose **CABLE Output (VB-Audio Virtual Cable)** as the microphone.
+6. Choose **OpenMic Output (VB-Audio Virtual Cable)** as the microphone. That is VB-CABLE's *CABLE Output*, which OpenMic
+   renames when it starts. If you give it another name in Windows, OpenMic keeps yours.
 
 Tap the ring in either app to mute. Minimising the PC window hides it next to the clock; closing it exits.
 
@@ -92,6 +94,7 @@ USB debugging gives a computer you approve wide access to the phone. Turn it off
 
 | Setting | What it does |
 | --- | --- |
+| Input | The phone, or a microphone on the PC. A Bluetooth headset usually plays in call quality while its microphone is in use. |
 | Remove Background Noise | Removes everything that is not speech, including typing while you talk. Adds about 30 ms of delay. Turn off noise reduction in the phone app and in Discord when you use it. |
 | Voice EQ | Natural: less boxy. Warm: fuller. Clear: easier to understand. |
 | Soften S Sounds | Turns down sharp "s" and "sh" sounds. |
@@ -114,7 +117,7 @@ and reset the voice settings.
 
 ## Delay
 
-On a development PC, sound took about 77 ms from reaching the PC to coming out of `CABLE Output`, on a steady
+On a development PC, sound took about 77 ms from reaching the PC to coming out of VB-CABLE, on a steady
 simulated network. Around 55 to 60 ms of that is inside VB-CABLE and Windows. The phone's microphone and the
 Wi-Fi come on top. Use 5 GHz Wi-Fi or USB for the shortest delay.
 
@@ -124,7 +127,8 @@ Wi-Fi come on top. Use 5 GHz Wi-Fi or USB for the shortest delay.
 | --- | --- |
 | The PC does not show up on the phone | Put both on the same network. Guest Wi-Fi often blocks devices from seeing each other. Then enter the address by hand. |
 | The phone stays on "Connecting" | Allow `OpenMic.exe` in Windows Firewall, and check that Windows treats the network as *Private*. |
-| The ring moves but other apps hear nothing | OpenMic must send to **CABLE Input**; the other app must listen to **CABLE Output**. |
+| The ring moves but other apps hear nothing | The other app must listen to **OpenMic Output**. Restart it if it still shows the old name, *CABLE Output*. |
+| "Microphone unavailable" | The microphone chosen under *Input* is unplugged, used by another program, or blocked in Windows' privacy settings. |
 | "PC not recognized" on the phone | The PC's key is not the one the phone remembers, for example after OpenMic's settings were deleted or an older version was installed. Hold the PC in the list to remove it, then pair again. |
 | Too quiet | Raise the gain in the PC window. |
 | Voice sounds processed | Turn off *Reduce Background Noise* on the phone. |

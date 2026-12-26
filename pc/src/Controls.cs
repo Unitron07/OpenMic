@@ -487,6 +487,56 @@ namespace OpenMic
         }
     }
 
+    /// <summary>The loudness of the last few seconds, moving to the left.</summary>
+    sealed class Waveform : Control
+    {
+        const float Step = 6; // from bar to bar
+        readonly float unit;
+        readonly float[] levels = new float[256];
+        int at, quiet; // the next place to write, and how many silent bars came last
+
+        public Waveform(float unit)
+        {
+            this.unit = unit;
+            quiet = levels.Length;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            AccessibleRole = AccessibleRole.Graphic;
+        }
+
+        /// <summary>Adds a bar on the right. Costs nothing while hidden, or while it only shows silence.</summary>
+        public void Push(float peak)
+        {
+            if (!Visible) return;
+            float level = LevelRing.Loudness(peak);
+            levels[at] = level;
+            at = (at + 1) % levels.Length;
+            quiet = level > 0 ? 0 : Math.Min(levels.Length, quiet + 1);
+            if (quiet < levels.Length) Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(Theme.Back);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = Theme.Round(new RectangleF(0, 0, Width - 1, Height - 1), Height * 0.12f))
+            using (Brush b = new SolidBrush(Theme.Surface)) g.FillPath(b, p);
+            float step = Step * unit, edge = 18 * unit, middle = Height / 2f, room = Height * 0.34f;
+            int count = Math.Min(levels.Length, (int)((Width - 2 * edge) / step) + 1);
+            float right = Width / 2f + (count - 1) * step / 2;
+            for (int i = 0; i < count; i++)
+            {
+                float v = levels[(at - 1 - i + 2 * levels.Length) % levels.Length], half = Math.Max(0.1f, v * room);
+                Color color = v > 0 ? Theme.Mix(Theme.Quiet, Theme.Live, Math.Min(1f, 0.25f + v * 1.4f)) : Theme.Raised;
+                using (Pen pen = new Pen(Theme.Mix(color, Theme.Surface, 0.75f * i / count), 3 * unit)) // older bars fade
+                {
+                    pen.StartCap = pen.EndCap = LineCap.Round;
+                    g.DrawLine(pen, right - i * step, middle - half, right - i * step, middle + half);
+                }
+            }
+        }
+    }
+
     /// <summary>A row of figures about the connection.</summary>
     sealed class StatsBar : Control
     {

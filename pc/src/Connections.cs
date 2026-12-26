@@ -78,7 +78,7 @@ namespace OpenMic
 
         public static Link Of(AudioDevice d)
         {
-            if (d.Bus == "BTHENUM") return Link.Bluetooth;
+            if (d.Bus == "BTHENUM" || d.Bus == "BTHHFENUM") return Link.Bluetooth;
             if (d.Bus == "USB") return Link.Usb;
             if (d.Shape == 9) return Link.Display;
             Link link;

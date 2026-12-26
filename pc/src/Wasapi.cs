@@ -152,7 +152,24 @@ namespace OpenMic
         public string Bus = "";
 
         /// <summary>VB-CABLE's normal input, including the extra cables A to D. Not its 16-channel twin.</summary>
-        public bool IsCable { get { return System.Text.RegularExpressions.Regex.IsMatch(Name, @"^CABLE(-[A-D])? Input\b"); } }
+        public bool IsCable
+        {
+            get
+            {
+                string test = Environment.GetEnvironmentVariable("OPENMIC_CABLE"); // for tests: part of another output's name
+                if (!string.IsNullOrEmpty(test)) return Name.Contains(test);
+                return System.Text.RegularExpressions.Regex.IsMatch(Name, @"^CABLE(-[A-D])? Input\b");
+            }
+        }
+        /// <summary>A microphone or other recording device, not a virtual cable or a mix of what is playing.</summary>
+        public bool IsMic
+        {
+            get
+            {
+                if (Environment.GetEnvironmentVariable("OPENMIC_ANYMIC") == "1") return true; // for tests
+                return Bus != "" && Bus != "ROOT" && !Name.StartsWith("Stereo Mix", StringComparison.OrdinalIgnoreCase);
+            }
+        }
         public override string ToString() { return Name; }
     }
 
@@ -189,7 +206,6 @@ namespace OpenMic
             catch (COMException) { return null; }
         }
 
-        /// <summary>The output whose sound is shared: the default one, or for tests the one named in OPENMIC_MAIN.</summary>
         /// <summary>ID of the output Windows uses, or null.</summary>
         public static string DefaultId()
         {
@@ -197,6 +213,7 @@ namespace OpenMic
             catch (COMException) { return null; }
         }
 
+        /// <summary>The output whose sound is shared: the default one, or for tests the one named in OPENMIC_MAIN.</summary>
         public static AudioDevice MainOutput()
         {
             string name = Environment.GetEnvironmentVariable("OPENMIC_MAIN");
@@ -271,7 +288,7 @@ namespace OpenMic
 
     /// <summary>
     /// Not documented by Microsoft, but unchanged since Windows 7 and what other output switchers use as well.
-    /// Only the last method is called; the others keep it in the right place.
+    /// Only the last two methods are called; the others keep them in the right place.
     /// </summary>
     [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IPolicyConfig
@@ -285,7 +302,7 @@ namespace OpenMic
         void GetShareMode();
         void SetShareMode();
         void GetPropertyValue();
-        void SetPropertyValue();
+        [PreserveSig] int SetPropertyValue([MarshalAs(UnmanagedType.LPWStr)] string id, int effects, ref PropertyKey key, ref PropVariant value);
         void SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
     }
 
@@ -307,6 +324,48 @@ namespace OpenMic
             }
             catch (COMException) { return false; }
             catch (InvalidCastException) { return false; }
+        }
+    }
+
+    /// <summary>The name under which other programs list the end of VB-CABLE that they record from.</summary>
+    public static class CableName
+    {
+        /// <summary>
+        /// The new name for the recording end, or null to leave it alone. Only the name it was installed with is replaced,
+        /// so one that the user chose stays. Windows adds the text in brackets, which is the same at both ends.
+        /// </summary>
+        public static string Decide(string playing, string recording)
+        {
+            int at = playing.IndexOf(" (");
+            if (at < 0 || !playing.StartsWith("CABLE") || recording != playing.Substring(0, at).Replace("Input", "Output") + playing.Substring(at)) return null;
+            string letter = playing.StartsWith("CABLE-") ? " " + playing[6] : ""; // the extra cables A to D
+            return "OpenMic Output" + letter;
+        }
+
+        /// <summary>Renames it if needed. If Windows does not accept that, it simply keeps its old name.</summary>
+        public static void Apply(AudioDevice cable)
+        {
+            PropVariant value = new PropVariant();
+            try
+            {
+                foreach (AudioDevice d in Wasapi.List(Wasapi.Capture))
+                {
+                    string name = Decide(cable.Name, d.Name);
+                    if (name == null) continue;
+                    PropertyKey key = new PropertyKey();
+                    key.FormatId = new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0");
+                    key.PropertyId = 2;
+                    value.Type = 31;
+                    value.Value = Marshal.StringToCoTaskMemUni(name);
+                    IPolicyConfig policy = (IPolicyConfig)new PolicyConfigCom();
+                    policy.SetPropertyValue(d.Id, 0, ref key, ref value);
+                    Marshal.ReleaseComObject(policy);
+                    return;
+                }
+            }
+            catch (COMException) { }
+            catch (InvalidCastException) { }
+            finally { Marshal.FreeCoTaskMem(value.Value); }
         }
     }
 

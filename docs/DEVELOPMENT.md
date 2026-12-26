@@ -8,6 +8,7 @@ pc/src/NoiseRemover.cs   DeepFilterNet, loaded from inside the exe
 pc/src/VoiceChain.cs     low cut, noise gate, gain, EQ, compressor, de-esser, limiter
 pc/src/UsbLink.cs        USB cable mode, through adb
 pc/src/Wasapi.cs         Windows audio devices and output
+pc/src/LocalMic.cs       records a microphone on the PC instead of the phone
 pc/src/SystemSound.cs    captures the PC's sound and copies it to other outputs and the phone
 pc/src/SoundPage.cs      the Speaker tab
 pc/src/OutputGuard.cs    keeps Windows from playing into the virtual cable
@@ -35,7 +36,7 @@ android/src/.../LevelRing.java     the ring, same drawing as on the PC
 ```
 
 Path of the audio: phone microphone → UDP → jitter buffer → noise removal → voice processing and mute → WASAPI → `CABLE Input` →
-`CABLE Output` → your app.
+`CABLE Output`, renamed to `OpenMic Output` → your app. A microphone on the PC joins in before the noise removal.
 
 The other way: Windows output → loopback capture → one buffer per extra output, or UDP → jitter buffer → phone.
 
@@ -79,7 +80,8 @@ To check sound sharing on real devices, this plays a tone on one output and list
 ```
 
 Virtual devices can stutter by themselves, so use real ones. Set `OPENMIC_MAIN` to part of an output's name to share that
-output's sound instead of the Windows default.
+output's sound instead of the Windows default. `OPENMIC_CABLE` does the same for where the microphone goes, and
+`OPENMIC_ANYMIC=1` also lists virtual microphones under *Input*.
 
 Settings are in `%APPDATA%\OpenMic\settings.txt`. Set `OPENMIC_DATA` to use another folder, and
 `OPENMIC_PORT` to run a second copy on another port. On the phone, enter `address:port` to reach it.

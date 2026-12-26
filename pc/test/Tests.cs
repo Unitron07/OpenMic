@@ -37,8 +37,8 @@ namespace OpenMic
             SoundToPhone();
             MuteBothWays();
             SpeakerBothWays();
-                Outputs();
-                Encryption();
+            Outputs();
+            Encryption();
             Copies();
             Voice();
             Noise();
@@ -392,6 +392,12 @@ namespace OpenMic
             AudioDevice head = Output("head", 3), lg = Output("lg", 9), digital = Output("digital", 8), cable = Output("cable", 1);
             List<AudioDevice> all = new List<AudioDevice>(new AudioDevice[] { digital, lg, head }), without = new List<AudioDevice>(new AudioDevice[] { digital, lg });
             string main = "", stand = "";
+            Check(CableName.Decide("CABLE Input (VB-Audio Virtual Cable)", "CABLE Output (VB-Audio Virtual Cable)") == "OpenMic Output", "cable name: replaces the original one");
+            Check(CableName.Decide("CABLE-B Input (VB-Audio Cable B)", "CABLE-B Output (VB-Audio Cable B)") == "OpenMic Output B", "cable name: extra cables stay apart");
+            Check(CableName.Decide("CABLE Input (VB-Audio Virtual Cable)", "CABLE-B Output (VB-Audio Cable B)") == null
+                && CableName.Decide("CABLE Input (VB-Audio Virtual Cable)", "Microphone (USB)") == null, "cable name: leaves other devices alone");
+            Check(CableName.Decide("CABLE Input (VB-Audio Virtual Cable)", "My Mic (VB-Audio Virtual Cable)") == null
+                && CableName.Decide("CABLE Input (VB-Audio Virtual Cable)", "OpenMic Output (VB-Audio Virtual Cable)") == null, "cable name: keeps one that was already changed");
             Check(OutputGuard.Decide(cable, all, ref main, ref stand) == null, "outputs: a cable chosen before the first start is left alone");
             Check(OutputGuard.Decide(head, all, ref main, ref stand) == null && main == "head", "outputs: remembers the headphones");
             Check(OutputGuard.Decide(cable, all, ref main, ref stand) == null, "outputs: a cable chosen on purpose is left alone");
